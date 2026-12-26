@@ -289,6 +289,7 @@ class BoardRenderer:
         hover: Coord | None = None,
         promo_flash: tuple[Coord, float] | None = None,
         preview: tuple[Coord, Piece | None] | None = None,
+        hint_path: tuple[Coord, ...] | None = None,
     ) -> None:
         """Нарисовать доску, шашки, подсветки и активную анимацию."""
 
@@ -524,6 +525,39 @@ class BoardRenderer:
                     spark = max(1, int(base_radius * 0.11 * (1.0 - t * 0.65)))
                     pg.draw.circle(layer, alpha(palette.selection, int(230 * (1 - t))), (px, py), spark)
                 surface.blit(layer, (cx - size // 2, cy - size // 2))
+
+        # ----- подсказка/решение: стрелка по ожидаемому маршруту -----
+        if hint_path:
+            layer = pg.Surface(geom.board.size, pg.SRCALPHA)
+            points = [
+                (geom.center(coord)[0] - bx, geom.center(coord)[1] - by)
+                for coord in hint_path
+            ]
+            pulse = 0.5 + 0.5 * math.sin(now * 5.0)
+            color = palette.selection
+            for first, second in zip(points, points[1:]):
+                dx, dy = second[0] - first[0], second[1] - first[1]
+                length = math.hypot(dx, dy) or 1.0
+                ux, uy = dx / length, dy / length
+                px, py = -uy, ux
+                head = sq * 0.17
+                tip = second
+                left = (tip[0] - ux * head + px * head * 0.55, tip[1] - uy * head + py * head * 0.55)
+                right = (tip[0] - ux * head - px * head * 0.55, tip[1] - uy * head - py * head * 0.55)
+                pg.draw.line(layer, alpha(color, 60), first, second, max(7, int(sq * 0.14)))
+                pg.draw.line(layer, alpha(color, 210), first, second, max(3, int(sq * 0.055)))
+                pg.draw.polygon(layer, alpha(color, 235), [tip, left, right])
+            glow_alpha = int(28 + 22 * pulse)
+            for index, point in enumerate(points):
+                if index == 0:
+                    pg.draw.circle(layer, alpha(color, glow_alpha), point, int(base_radius * 1.25))
+                    pg.draw.circle(layer, alpha(color, 240), point, int(base_radius * 1.13), max(3, int(sq * 0.06)))
+                elif index == len(points) - 1:
+                    pg.draw.circle(layer, alpha(color, 248), point, int(sq * 0.34), max(3, int(sq * 0.07)))
+                    pg.draw.circle(layer, alpha(color, 220), point, max(2, int(sq * 0.07)))
+                else:
+                    pg.draw.circle(layer, alpha(color, 215), point, max(3, int(sq * 0.08)))
+            surface.blit(layer, (bx, by))
 
         # ----- призрак шашки в редакторе -----
         if preview is not None:

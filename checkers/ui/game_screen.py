@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pygame as pg
 
+from ..ai import HINT_LEVEL, explain_move, grade_move
 from ..engine import (
     BLACK,
     WHITE,
@@ -22,6 +23,7 @@ from .base import Scene
 from .board_view import BoardGeometry, MoveAnimation, make_geometry
 from .modals import (
     ConfirmModal,
+    HintModal,
     ResultModal,
     RouteChoiceModal,
 )
@@ -73,12 +75,15 @@ class GameScene(Scene):
         self._selection_moves: list[Move] = []
         self._legal_all: list[Move] = []
         self._capture_origins: set[Coord] = set()
+        self._unfiltered_capture_origins: set[Coord] = set()
         self.cursor: Coord | None = None
         self.keyboard_mode = False
         self.anim: MoveAnimation | None = None
         self.promo_flash: tuple[Coord, float] | None = None
         self.ai_thinking = False
         self.ai_started = 0.0
+        self.hint_thinking = False
+        self.hint_move: Move | None = None
         self._geometry: BoardGeometry | None = None
         self._result_announced: Outcome | None = None
         self._active = False
@@ -92,6 +97,8 @@ class GameScene(Scene):
         self.anim = None
         self.promo_flash = None
         self.ai_thinking = False
+        self.hint_thinking = False
+        self.hint_move = None
         self._last_now = time.monotonic()
         self._refresh_hints()
         if self.session.is_over:
@@ -103,17 +110,32 @@ class GameScene(Scene):
         self._active = False
         app.ai_service.cancel()
         self.ai_thinking = False
+        self.hint_thinking = False
         self.anim = None
 
     def _refresh_hints(self) -> None:
         if self.session.is_over:
             self._legal_all = []
             self._capture_origins = set()
+            self._unfiltered_capture_origins = set()
         else:
             self._legal_all = self.session.legal_moves()
             self._capture_origins = {
                 move.start for move in self._legal_all if move.is_capture
             }
+            if self.session.variant.is_strict_russian:
+                raw = self.session.rules.legal_moves(
+                    self.session.position, enforce_capture_limit=False
+                )
+                self._unfiltered_capture_origins = {
+                    move.start for move in raw if move.is_capture
+                }
+            else:
+                self._unfiltered_capture_origins = set()
+
+    def _clear_hint(self) -> None:
+        self.hint_thinking = False
+        self.hint_move = None
 
     def _clear_selection(self) -> None:
         self.selected = None
@@ -163,6 +185,8 @@ class GameScene(Scene):
             self.on_action("flip", app)
         elif key == pg.K_n:
             self._new_game(app)
+        elif key == pg.K_h:
+            self._request_hint(app)
         elif key in (pg.K_LEFT, pg.K_a):
             self._move_cursor(0, -1, app)
         elif key in (pg.K_RIGHT, pg.K_d):
@@ -181,6 +205,8 @@ class GameScene(Scene):
             app.update_setting("flip_board", not app.settings.flip_board)
         elif action == "undo":
             self._undo(app)
+        elif action == "hint":
+            self._request_hint(app)
         elif action == "new":
             self._new_game(app)
         elif action == "resign":
@@ -208,12 +234,22 @@ class GameScene(Scene):
                 return
             self.selected = coord
             self._selection_moves = [m for m in self._legal_all if m.start == coord]
+            self.hint_move = None
             if not self._selection_moves:
                 if self._capture_origins:
-                    app.toast(
-                        "Сейчас обязательно взятие — выберите шашку с красным контуром.",
-                        "info",
-                    )
+                    if (
+                        self.session.variant.is_strict_russian
+                        and coord in self._unfiltered_capture_origins
+                    ):
+                        app.toast(
+                            "По строгим правилам вы обязаны бить максимальное количество шашек",
+                            "info",
+                        )
+                    else:
+                        app.toast(
+                            "Сейчас обязательно взятие — выберите шашку с красным контуром.",
+                            "info",
+                        )
                 else:
                     app.toast("У этой шашки нет допустимых ходов.", "info")
             return
@@ -224,6 +260,46 @@ class GameScene(Scene):
                 self._request_move_choice(candidates, app)
                 return
             self._clear_selection()
+
+    def _request_hint(self, app: "App") -> None:
+        """Попросить ИИ предложить сильный ход и объяснить его идею."""
+
+        if not self._interactive or self.hint_thinking:
+            return
+        position = self.session.position
+        self.hint_thinking = True
+        self.hint_move = None
+
+        def on_result(move: Move) -> None:
+            self.hint_thinking = False
+            if (
+                not self._active
+                or self.session.position != position
+                or self.session.is_over
+                or self.anim is not None
+            ):
+                return
+            canonical = self.session.rules.find_legal(self.session.position, move)
+            if canonical is None:
+                return
+            explanation = explain_move(
+                self.session.rules, self.session.position, canonical
+            )
+            self.hint_move = canonical
+            self._palette = app.palette
+            app.open_modal(HintModal(canonical.notation(), explanation.text))
+            app.sound.play("click")
+
+        def on_error(exc: BaseException) -> None:
+            self.hint_thinking = False
+            if self._active and self._interactive:
+                logger.warning("Не удалось получить подсказку: %s", exc)
+                app.toast("Не удалось получить подсказку ИИ. Попробуйте ещё раз.", "error")
+
+        app.ai_service.request(
+            position, self.session.variant.key, HINT_LEVEL,
+            on_result=on_result, on_error=on_error, time_limit=1.3,
+        )
 
     def _request_move_choice(self, candidates: list[Move], app: "App") -> None:
         # Разные пути, приводящие к одной и той же позиции, не различаем.
@@ -301,6 +377,15 @@ class GameScene(Scene):
         canonical = self.session.rules.find_legal(before, move)
         if canonical is None:
             raise ValueError("Попытка применить недопустимый ход")
+        trainer_grade = None
+        if app.settings.trainer and not by_ai:
+            try:
+                trainer_grade = grade_move(self.session.rules, before, canonical)
+            except ValueError:
+                trainer_grade = None
+        if self.hint_thinking:
+            app.ai_service.cancel()
+        self._clear_hint()
         self.session.apply_move(canonical, by_ai=by_ai)
         self._clear_selection()
         self.cursor = None
@@ -308,6 +393,21 @@ class GameScene(Scene):
         self.promo_flash = None
         self._refresh_hints()
         self._sound_for_move(canonical, app)
+        if trainer_grade is not None:
+            if trainer_grade.grade in ("Отлично", "Хорошо"):
+                kind = "success"
+            elif trainer_grade.grade == "Неточно":
+                kind = "info"
+            else:
+                kind = "error"
+            logger.info(
+                "Тренер: %s — %s (ход %s)",
+                trainer_grade.grade, trainer_grade.comment, canonical.notation(),
+            )
+            app.toast(
+                f"Тренер: {trainer_grade.grade} — {trainer_grade.comment}",
+                kind, duration=5.5,
+            )
         if app.settings.animations:
             self.anim = MoveAnimation(
                 before=before,
@@ -448,6 +548,7 @@ class GameScene(Scene):
         self._result_announced = outcome
         self.anim = None
         self.ai_thinking = False
+        self._clear_hint()
         app.ai_service.cancel()
         self._clear_selection()
         self.cursor = None
@@ -490,6 +591,7 @@ class GameScene(Scene):
             return
         app.ai_service.cancel()
         self.ai_thinking = False
+        self._clear_hint()
         self.anim = None
         self.promo_flash = None
         before_len = len(self.session.history)
@@ -705,6 +807,14 @@ class GameScene(Scene):
         promo = None
         if self.promo_flash is not None:
             promo = (self.promo_flash[0], now - self.promo_flash[1])
+        hint_path = None
+        if (
+            self.hint_move is not None
+            and self.anim is None
+            and not self.session.is_over
+            and self.selected is None
+        ):
+            hint_path = (self.hint_move.start, *self.hint_move.path)
         app.renderer.draw(
             surface, book, palette, geom, self.session.position,
             animation=self.anim, now=now,
@@ -716,6 +826,7 @@ class GameScene(Scene):
             cursor=self.cursor if self.keyboard_mode and self._interactive else None,
             hover=hover_coord,
             promo_flash=promo,
+            hint_path=hint_path,
         )
 
         # ----- боковая панель -----
@@ -744,15 +855,26 @@ class GameScene(Scene):
         inner_w = sidebar_w
         col_w = (inner_w - btn_gap) // 2
         undo_enabled = self.session.can_undo()
+        hint_enabled = self._interactive and not self.hint_thinking
         resign_enabled = not self.session.is_over
         load_enabled = app.save_path.exists()
 
-        undo_rect = pg.Rect(inner_x, action_top, inner_w, undo_h)
+        hint_rect = pg.Rect(inner_x, action_top, col_w, undo_h)
+        undo_rect = pg.Rect(hint_rect.right + btn_gap, action_top, inner_w - col_w - btn_gap, undo_h)
+        draw_button(
+            surface, book, palette, hint_rect,
+            "Поиск…" if self.hint_thinking else "Подсказка", icon="book",
+            style="soft", enabled=hint_enabled,
+            hovered=hint_enabled and hint_rect.collidepoint(app.mouse_pos),
+            font_size=13 if small else 14, icon_size=18,
+        )
+        if hint_enabled:
+            self.register_hit("hint", hint_rect)
         draw_button(
             surface, book, palette, undo_rect, "Отменить ход", icon="undo",
             style="soft", enabled=undo_enabled,
             hovered=undo_enabled and undo_rect.collidepoint(app.mouse_pos),
-            font_size=14 if small else 15, icon_size=19,
+            font_size=13 if small else 14, icon_size=18,
         )
         if undo_enabled:
             self.register_hit("undo", undo_rect)
@@ -861,6 +983,10 @@ class GameScene(Scene):
             subtitle = "Расчёт идёт в фоне — интерфейс остаётся отзывчивым."
         elif self.anim is not None:
             subtitle = "Дождитесь завершения анимации."
+        elif self.hint_thinking:
+            subtitle = "ИИ ищет сильный ход и готовит объяснение…"
+        elif self.hint_move is not None and self.selected is None:
+            subtitle = f"Подсказка: {self.hint_move.notation()}. Можно сделать этот ход."
         elif self._capture_origins:
             count = len(self._capture_origins)
             subtitle = f"Обязательное взятие — {count} {_plural_pieces(count)}."

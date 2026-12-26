@@ -437,11 +437,18 @@ class EditorScene(Scene):
             family="body", size=10, color=palette.text_faint, bold=True,
         )
         py += 16
-        var_gap = 6
-        var_w = (iw - var_gap * 2) // 3
-        var_h = 36 if small else 38
+        var_gap = 5
+        var_cols = 2
+        var_w = (iw - var_gap * (var_cols - 1)) // var_cols
+        var_h = 31 if small else 34
         for index, variant in enumerate(VARIANT_LIST):
-            rect = pg.Rect(px + index * (var_w + var_gap), py, var_w, var_h)
+            row, col = divmod(index, var_cols)
+            rect = pg.Rect(
+                px + col * (var_w + var_gap),
+                py + row * (var_h + var_gap),
+                var_w,
+                var_h,
+            )
             active = self.variant_key == variant.key
             draw_button(
                 surface, book, palette, rect, variant.short_name,
@@ -450,7 +457,8 @@ class EditorScene(Scene):
                 font_size=11, bold=active, radius=10,
             )
             self.register_hit(f"variant:{variant.key}", rect)
-        py += var_h + gap
+        rows = (len(VARIANT_LIST) + var_cols - 1) // var_cols
+        py += rows * var_h + (rows - 1) * var_gap + gap
 
         # --- нижние кнопки прижаты к низу панели ---
         start_h = 40 if small else 44

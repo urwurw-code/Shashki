@@ -9,7 +9,7 @@ import pygame as pg
 
 logger = logging.getLogger(__name__)
 
-SOUND_NAMES = ("click", "move", "capture", "king", "win", "lose", "undo")
+SOUND_NAMES = ("click", "move", "capture", "king", "win", "lose", "undo", "chat")
 
 
 class SoundManager:

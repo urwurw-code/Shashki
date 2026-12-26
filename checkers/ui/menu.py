@@ -65,6 +65,10 @@ class MenuScene(Scene):
                 self.on_action("pvp", app)
             elif event.key in (pg.K_3, pg.K_KP3):
                 self.on_action("editor", app)
+            elif event.key in (pg.K_4, pg.K_KP4):
+                self.on_action("tutorial", app)
+            elif event.key in (pg.K_5, pg.K_KP5):
+                self.on_action("network", app)
             elif event.key == pg.K_r:
                 self.on_action("rules", app)
             elif event.key == pg.K_s:
@@ -83,6 +87,10 @@ class MenuScene(Scene):
             app.start_pvp()
         elif action == "editor":
             app.open_editor()
+        elif action == "tutorial":
+            app.show_tutorial()
+        elif action == "network":
+            app.show_network()
         elif action == "load":
             app.load_saved_game(announce=True)
 
@@ -144,7 +152,7 @@ class MenuScene(Scene):
         )
 
         # ----- текстовый блок слева -----
-        estimated = 406 if compact else 460
+        estimated = 466 if compact else 526
         y = bar_h + max(12, (height - bar_h - estimated) // 2 - 8)
         draw_pill(
             surface, book, palette, left_x, y,
@@ -167,8 +175,8 @@ class MenuScene(Scene):
         y += int(subtitle_size * 1.25) + (14 if normal else 8)
 
         description = (
-            "Классическая игра в современном исполнении: три варианта правил, "
-            "десять уровней ИИ и редактор собственных позиций."
+            "Классическая игра в современном исполнении: четыре варианта правил, "
+            "десять уровней ИИ, интерактивное обучение и сетевая игра по локальной сети."
         )
         desc_size = 16 if normal else 14
         desc_lines = book.wrapped(description, min(left_w, 540), family="body", size=desc_size)
@@ -183,9 +191,9 @@ class MenuScene(Scene):
         feature_y = y
         feature_x = left_x
         features = (
-            ("3 варианта правил", palette.accent_soft, palette.accent, "book", None),
+            ("4 варианта правил", palette.accent_soft, palette.accent, "book", None),
             ("10 уровней ИИ", palette.teal_soft, palette.teal, "robot", None),
-            ("Редактор поля", palette.surface_alt, palette.text_muted, "edit", palette.border_soft),
+            ("Обучение", palette.surface_alt, palette.text_muted, "book", palette.border_soft),
         )
         for text, bg, fg, icon, border in features:
             if feature_x > left_x and feature_x > left_x + left_w - 80:
@@ -219,15 +227,34 @@ class MenuScene(Scene):
         y += primary_h + 12
 
         secondary_h = 44 if normal else 40
-        editor_w = min(200, int((left_w - gap_small) * 0.46))
-        load_w = min(228, left_w - gap_small - editor_w)
-        editor_rect = pg.Rect(left_x, y, editor_w, secondary_h)
-        load_rect = pg.Rect(editor_rect.right + gap_small, y, load_w, secondary_h)
-        save_exists = app.save_path.exists()
+        row_gap = 10 if normal else 8
+        tutorial_w = min(220, int((left_w - gap_small) * 0.50))
+        editor_w = min(220, left_w - gap_small - tutorial_w)
+        tutorial_rect = pg.Rect(left_x, y, tutorial_w, secondary_h)
+        editor_rect = pg.Rect(tutorial_rect.right + gap_small, y, editor_w, secondary_h)
+        draw_button(
+            surface, book, palette, tutorial_rect, "Обучение", icon="book",
+            style="secondary", hovered=tutorial_rect.collidepoint(app.mouse_pos),
+            font_size=14, icon_size=18,
+        )
         draw_button(
             surface, book, palette, editor_rect, "Редактор поля", icon="edit",
             style="secondary", hovered=editor_rect.collidepoint(app.mouse_pos),
             font_size=14, icon_size=18,
+        )
+        self.register_hit("tutorial", tutorial_rect)
+        self.register_hit("editor", editor_rect)
+        y += secondary_h + row_gap
+
+        network_w = min(220, int((left_w - gap_small) * 0.50))
+        load_w = min(228, left_w - gap_small - network_w)
+        network_rect = pg.Rect(left_x, y, network_w, secondary_h)
+        load_rect = pg.Rect(network_rect.right + gap_small, y, load_w, secondary_h)
+        save_exists = app.save_path.exists()
+        draw_button(
+            surface, book, palette, network_rect, "Сетевая игра", icon="network",
+            style="secondary", hovered=network_rect.collidepoint(app.mouse_pos),
+            font_size=14, icon_size=19,
         )
         draw_button(
             surface, book, palette, load_rect, "Загрузить партию", icon="folder",
@@ -235,7 +262,7 @@ class MenuScene(Scene):
             hovered=save_exists and load_rect.collidepoint(app.mouse_pos),
             font_size=14, icon_size=18,
         )
-        self.register_hit("editor", editor_rect)
+        self.register_hit("network", network_rect)
         if save_exists:
             self.register_hit("load", load_rect)
         y += secondary_h + (14 if normal else 9)
@@ -376,7 +403,7 @@ class DifficultyScene(Scene):
         y = content_top + title_size + (40 if normal else 33)
         chip_gap = 10
         chip_h = 42 if normal else 38
-        chip_w = (content_w - chip_gap * 2) // 3
+        chip_w = (content_w - chip_gap * (len(VARIANT_LIST) - 1)) // len(VARIANT_LIST)
         for index, variant in enumerate(VARIANT_LIST):
             rect = pg.Rect(margin_x + index * (chip_w + chip_gap), y, chip_w, chip_h)
             active = variant.key == self.variant_key
@@ -384,7 +411,7 @@ class DifficultyScene(Scene):
                 surface, book, palette, rect, variant.short_name,
                 style="soft" if active else "secondary",
                 hovered=rect.collidepoint(app.mouse_pos),
-                font_size=14, bold=active, radius=12,
+                font_size=14 if normal else 13, bold=active, radius=12,
             )
             self.register_hit(f"variant:{variant.key}", rect)
         y += chip_h + 8

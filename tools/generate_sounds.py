@@ -107,6 +107,14 @@ def main() -> None:
         0.15,
     )
     _write(
+        "chat",
+        [
+            dict(start=0.0, duration=0.085, freq=880.0, end_freq=1174.66, amplitude=0.18),
+            dict(start=0.075, duration=0.13, freq=1318.51, amplitude=0.14, bell=0.20),
+        ],
+        0.23,
+    )
+    _write(
         "king",
         [
             dict(start=0.00, duration=0.20, freq=1046.5, amplitude=0.24, bell=0.30),

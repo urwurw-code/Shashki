@@ -128,6 +128,7 @@ class RulesModal(Modal):
     TABS: tuple[tuple[str, str], ...] = (
         ("overview", "Как играть"),
         ("russian", "Русские"),
+        ("russian_strict", "Строгие"),
         ("brazilian", "Бразильские"),
         ("english", "Английские"),
     )
@@ -139,10 +140,11 @@ class RulesModal(Modal):
         "Выберите свою шашку, затем подсвеченное поле. Точка — обычный ход, кольцо — взятие.",
         "Шашки, которые обязаны бить, отмечены красным контуром. Если у взятия несколько маршрутов, появится окно выбора.",
         "«Отменить ход» возвращает предыдущую позицию; в игре с ИИ откат снимает ваш ход вместе с ответом ИИ.",
-        "Горячие клавиши: U — отменить ход, F — повернуть доску, N — новая партия, Esc — закрыть окно или вернуться назад.",
+        "Горячие клавиши: U — отменить ход, H — подсказка ИИ, F — повернуть доску, N — новая партия, Esc — закрыть окно или вернуться назад.",
         "Доска управляется с клавиатуры: стрелки перемещают курсор, Enter или пробел выбирают шашку и поле.",
         "Ничья засчитывается при троекратном повторении позиции или после лимита тихих ходов дамками (30, 50 и 80 полуходов для русских, бразильских и английских шашек).",
         "Партия сохраняется в JSON-файл и доступна для продолжения из главного меню.",
+        "«Тренер» после вашего хода показывает оценку: «Отлично», «Хорошо», «Неточно», «Ошибка» или «Зевок». Его можно отключить в настройках.",
     )
 
     def __init__(self, initial_tab: str = "overview") -> None:
@@ -162,7 +164,7 @@ class RulesModal(Modal):
             family="display", size=29, color=palette.text, bold=True,
         )
         book.text(
-            surface, "Три классических варианта шашек — выберите свой темп и стиль.",
+            surface, "Четыре варианта шашек — классика, строгие правила, бразильские и английские.",
             (x, y + 39), family="body", size=13, color=palette.text_muted,
         )
 
@@ -283,6 +285,7 @@ class SettingsModal(Modal):
         ("sound", "Звук"),
         ("flip_board", "Поворот доски"),
         ("timers", "Таймеры"),
+        ("trainer", "Тренер"),
     )
 
     def draw(self, surface: pg.Surface, app: "App") -> None:
@@ -331,15 +334,16 @@ class SettingsModal(Modal):
             family="body", size=10, color=palette.text_faint, bold=True,
         )
         y += 18
-        var_w = (cw - 16) // 3
+        var_gap = 6
+        var_w = (cw - var_gap * (len(VARIANT_LIST) - 1)) // len(VARIANT_LIST)
         for index, variant in enumerate(VARIANT_LIST):
-            rect = pg.Rect(x + index * (var_w + 8), y, var_w, 40)
+            rect = pg.Rect(x + index * (var_w + var_gap), y, var_w, 40)
             active = settings.variant == variant.key
             draw_button(
                 surface, book, palette, rect, variant.short_name,
                 style="soft" if active else "secondary",
                 hovered=rect.collidepoint(app.mouse_pos),
-                font_size=13, bold=active, radius=11,
+                font_size=12, bold=active, radius=11,
             )
             self.register_hit(f"settings.variant:{variant.key}", rect)
         y += 47
@@ -428,6 +432,7 @@ class ConfirmModal(Modal):
         cancel_label: str = "Отмена",
         icon: str = "flag",
         style: str = "primary",
+        on_cancel: Callable[["App"], None] | None = None,
     ) -> None:
         super().__init__()
         self.title = title
@@ -437,6 +442,7 @@ class ConfirmModal(Modal):
         self.cancel_label = cancel_label
         self.icon = icon
         self.style = style
+        self.on_cancel = on_cancel
 
     def draw(self, surface: pg.Surface, app: "App") -> None:
         palette, book = app.palette, app.fonts
@@ -479,10 +485,15 @@ class ConfirmModal(Modal):
             self.on_confirm(app)
         elif action in ("cancel", "close"):
             self.close(app)
+            if self.on_cancel is not None:
+                self.on_cancel(app)
 
     def on_enter(self, app: "App") -> None:
         self.close(app)
         self.on_confirm(app)
+
+    def on_escape(self, app: "App") -> None:
+        self.on_action("cancel", app)
 
 
 # ---------------------------------------------------------------------- выбор маршрута
@@ -628,6 +639,68 @@ class ResultModal(Modal):
             if self.on_menu is not None:
                 self.on_menu()
         elif action == "close":
+            self.close(app)
+
+    def on_enter(self, app: "App") -> None:
+        self.close(app)
+
+
+# ---------------------------------------------------------------------- подсказка ИИ
+class HintModal(Modal):
+    """Окно с рекомендованным ходом и объяснением ИИ."""
+
+    def __init__(self, notation: str, explanation: str) -> None:
+        super().__init__()
+        self.notation = notation
+        self.explanation = explanation
+        self.close_on_outside = True
+
+    def draw(self, surface: pg.Surface, app: "App") -> None:
+        palette, book = app.palette, app.fonts
+        card = _present_modal(self, surface, app, 640, 460)
+        cx = card.centerx
+        x = card.x + 38
+        badge = palette.accent_soft
+        pg.draw.circle(surface, badge, (x + 26, card.y + 58), 27)
+        draw_icon(surface, "book", (x + 26, card.y + 58), 26, palette.accent)
+        book.text(
+            surface, "Подсказка ИИ", (x + 66, card.y + 43),
+            family="display", size=27, color=palette.text, bold=True,
+        )
+        book.text(
+            surface, "Один из сильных ходов в вашей позиции", (x + 67, card.y + 78),
+            family="body", size=12, color=palette.text_muted,
+        )
+        # Плашка с рекомендованным ходом.
+        move_w = max(170, book.measure(self.notation, family="mono", size=21, bold=True)[0] + 40)
+        move_rect = pg.Rect(x, card.y + 112, move_w, 48)
+        rounded(
+            surface, move_rect, palette.teal_soft, radius=13,
+            border=1, border_color=mix(palette.teal_soft, palette.teal, 0.35),
+        )
+        book.text(
+            surface, self.notation, (move_rect.centerx, move_rect.centery),
+            family="mono", size=21, color=palette.teal, bold=True, anchor="center",
+        )
+        book.text(
+            surface, "Рекомендованный ход", (move_rect.right + 16, move_rect.centery),
+            family="body", size=12, color=palette.text_muted, anchor="midleft",
+            max_width=card.right - 38 - move_rect.right - 16,
+        )
+        text_rect = pg.Rect(x, card.y + 180, card.width - 76, 186)
+        book.paragraph(
+            surface, self.explanation, text_rect,
+            size=14, color=palette.text_muted, line_gap=1.3,
+        )
+        ok = pg.Rect(cx - 100, card.bottom - 66, 200, 42)
+        draw_button(
+            surface, book, palette, ok, "Понятно", style="primary",
+            hovered=ok.collidepoint(app.mouse_pos), font_size=15,
+        )
+        self.register_hit("close", ok)
+
+    def on_action(self, action: str, app: "App") -> None:
+        if action in ("close",):
             self.close(app)
 
     def on_enter(self, app: "App") -> None:

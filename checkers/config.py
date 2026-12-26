@@ -59,6 +59,7 @@ class AppSettings:
     sound: bool = True
     show_coordinates: bool = True
     timers: bool = True
+    trainer: bool = True
 
     def normalized(self) -> "AppSettings":
         """Вернуть копию с допустимыми значениями полей."""
@@ -73,6 +74,7 @@ class AppSettings:
             sound=bool(self.sound),
             show_coordinates=bool(self.show_coordinates),
             timers=bool(self.timers),
+            trainer=bool(self.trainer),
         )
 
     @classmethod
@@ -103,6 +105,7 @@ class AppSettings:
             sound=_as_bool(data.get("sound"), defaults.sound),
             show_coordinates=_as_bool(data.get("show_coordinates"), defaults.show_coordinates),
             timers=_as_bool(data.get("timers"), defaults.timers),
+            trainer=_as_bool(data.get("trainer"), defaults.trainer),
         )
 
     def to_dict(self) -> dict[str, Any]:

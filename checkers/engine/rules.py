@@ -73,7 +73,9 @@ class RuleEngine:
         return position.board.key(), position.turn
 
     # ------------------------------------------------------------------ ходы
-    def legal_moves(self, position: Position) -> list[Move]:
+    def legal_moves(
+        self, position: Position, *, enforce_capture_limit: bool = True
+    ) -> list[Move]:
         """Все допустимые полные ходы для стороны, которая сейчас ходит.
 
         Если возможны взятия, возвращаются только они. Для бразильских шашек
@@ -90,7 +92,7 @@ class RuleEngine:
             captures.extend(self._capture_moves(cells, row, col, piece))
 
         if captures:
-            if self.variant.max_capture:
+            if enforce_capture_limit and self.variant.max_capture:
                 longest = max(move.captured_count for move in captures)
                 captures = [move for move in captures if move.captured_count == longest]
             return captures
@@ -102,6 +104,20 @@ class RuleEngine:
             row, col = divmod(index, BOARD_SIZE)
             moves.extend(self._simple_moves(cells, row, col, piece))
         return moves
+
+    def get_legal_moves(self, position: Position) -> list[Move]:
+        """Псевдоним :meth:`legal_moves` с учётом максимального взятия.
+
+        Добавлен как часть публичного API движка для обучения и сетевого
+        слоя; всегда применяет правило большинства выбранного варианта.
+        """
+
+        return self.legal_moves(position)
+
+    def is_strict_russian(self) -> bool:
+        """Включён ли строгий вариант русских шашек."""
+
+        return self.variant.key == "russian_strict"
 
     def moves_from(self, position: Position, origin: Coord) -> list[Move]:
         """Допустимые полные ходы конкретной шашки."""
@@ -218,6 +234,13 @@ class RuleEngine:
                     promoted=promoted,
                     start=start,
                     moves=moves,
+                )
+                return
+            if mode == "strict_russian":
+                # Строгие русские шашки: выход на последнюю линию во время
+                # боя превращает шашку в дамку и немедленно прекращает бой.
+                self._add_capture_move(
+                    moves, start, path, captured_order, promoted=True
                 )
                 return
             if mode == "brazilian":

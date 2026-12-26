@@ -22,7 +22,16 @@ if str(ROOT) not in sys.path:
 from tools.generate_icon import main as generate_icon  # noqa: E402
 
 APP_NAME = "Shashki"
-APP_VERSION = "1.0.0"
+from checkers import __version__ as APP_VERSION  # noqa: E402
+
+
+def _version_quad() -> str:
+    """Версия для Windows-ресурса в виде ``(2, 0, 0, 0)``."""
+
+    parts = [int(part) for part in APP_VERSION.split(".") if part.isdigit()]
+    while len(parts) < 3:
+        parts.append(0)
+    return f"({parts[0]}, {parts[1]}, {parts[2]}, 0)"
 
 
 def _data_arg(source: Path, destination: str) -> str:
@@ -32,11 +41,12 @@ def _data_arg(source: Path, destination: str) -> str:
 def _version_file(path: Path) -> Path:
     """Создать файл ресурсов версии Windows (ASCII, без проблем с кодировкой)."""
 
+    version_quad = _version_quad()
     content = f"""# UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers={version_quad},
+    prodvers={version_quad},
     mask=0x3f,
     flags=0x0,
     OS=0x40004,

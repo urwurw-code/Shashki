@@ -10,6 +10,7 @@ from .board import (
     opponent,
     promotion_row,
 )
+from .fen import board_to_fen, position_from_fen, position_to_fen
 from .move import Coord, Move, parse_square, square_name
 from .rules import (
     Outcome,
@@ -25,6 +26,7 @@ from .variants import (
     DEFAULT_VARIANT,
     ENGLISH,
     RUSSIAN,
+    STRICT_RUSSIAN,
     VARIANT_LIST,
     VARIANTS,
     RuleVariant,
@@ -38,6 +40,7 @@ __all__ = [
     "DEFAULT_VARIANT",
     "ENGLISH",
     "RUSSIAN",
+    "STRICT_RUSSIAN",
     "VARIANT_LIST",
     "VARIANTS",
     "Board",
@@ -50,11 +53,14 @@ __all__ = [
     "RuleEngine",
     "RuleVariant",
     "get_variant",
+    "board_to_fen",
     "initial_position",
     "is_dark",
     "legal_moves",
     "opponent",
     "parse_square",
+    "position_from_fen",
+    "position_to_fen",
     "promotion_row",
     "repetition_counts",
     "square_name",

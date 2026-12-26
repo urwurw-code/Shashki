@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-PromotionMode = Literal["russian", "brazilian", "english"]
+PromotionMode = Literal["russian", "strict_russian", "brazilian", "english"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +38,12 @@ class RuleVariant:
 
         return self.flying_kings
 
+    @property
+    def is_strict_russian(self) -> bool:
+        """Является ли вариант строгими русскими шашками."""
+
+        return self.key == "russian_strict"
+
 
 RUSSIAN = RuleVariant(
     key="russian",
@@ -60,6 +66,31 @@ RUSSIAN = RuleVariant(
         "Взятие обязательно; можно выбрать любое полное взятие (правило большинства не применяется).",
         "Взятые шашки остаются на доске до конца боя — «турецкий удар».",
         "Если простая шашка при бое выходит на последнюю линию и может бить дальше, она сразу становится дамкой и продолжает бой.",
+    ),
+)
+
+STRICT_RUSSIAN = RuleVariant(
+    key="russian_strict",
+    name="Строгие русские шашки",
+    short_name="Строгие",
+    tagline="Русские шашки с обязательным большинством",
+    description=(
+        "Русские шашки с обязательным взятием наибольшего количества шашек. "
+        "Летучие дамки, бой в обе стороны и «турецкий удар» сохраняются, "
+        "но превращение в дамку во время боя прерывает цепочку взятий."
+    ),
+    men_capture_backwards=True,
+    flying_kings=True,
+    max_capture=True,
+    promotion_mode="strict_russian",
+    king_only_draw_plies=30,
+    rules_notes=(
+        "Простая шашка ходит вперёд, но бьёт вперёд и назад; дамка — летучая.",
+        "Обязательно взятие наибольшего количества шашек; при равенстве максимумов можно выбрать любой. Правило действует и для простых, и для дамок.",
+        "Дамка при бое может менять направление после каждой взятой шашки, но не может перепрыгнуть две шашки подряд; начатый бой она обязана продолжить.",
+        "Взятые шашки остаются на доске до конца боя — «турецкий удар»: их нельзя брать повторно, они остаются препятствиями.",
+        "Если простая шашка выходит на последнюю линию во время боя, она становится дамкой, и бой немедленно прекращается. Продолжение боя дамкой не разрешено.",
+        "При наличии любого взятия обычный ход запрещён; свои шашки не снимаются и не перепрыгиваются.",
     ),
 )
 
@@ -109,7 +140,7 @@ ENGLISH = RuleVariant(
     ),
 )
 
-VARIANT_LIST: tuple[RuleVariant, ...] = (RUSSIAN, BRAZILIAN, ENGLISH)
+VARIANT_LIST: tuple[RuleVariant, ...] = (RUSSIAN, STRICT_RUSSIAN, BRAZILIAN, ENGLISH)
 VARIANTS: dict[str, RuleVariant] = {variant.key: variant for variant in VARIANT_LIST}
 DEFAULT_VARIANT = RUSSIAN
 

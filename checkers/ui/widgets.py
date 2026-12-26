@@ -507,6 +507,29 @@ def draw_icon(
         line([(-0.36, -0.27), (-0.04, -0.2), (-0.04, 0.3), (-0.36, 0.23)], closed=True)
         line([(0.36, -0.27), (0.04, -0.2), (0.04, 0.3), (0.36, 0.23)], closed=True)
         line([(0, -0.2), (0, 0.3)])
+    elif name == "network":
+        line([(-0.28, 0.0), (0.28, 0.0)])
+        line([(-0.28, 0.0), (0.0, -0.28)])
+        line([(0.28, 0.0), (0.0, -0.28)])
+        for nx, ny in ((-0.28, 0.0), (0.28, 0.0), (0.0, -0.28)):
+            pg.draw.circle(target, color, pt(nx, ny), int(s * 0.115), w)
+        pg.draw.circle(target, color, pt(0, 0.28), int(s * 0.10))
+        line([(0, 0.0), (0, 0.18)])
+    elif name == "chat":
+        pg.draw.rect(
+            target, color, pg.Rect(*pt(-0.36, -0.3), int(s * 0.72), int(s * 0.48)), w,
+            border_radius=int(s * 0.12),
+        )
+        line([(-0.14, 0.18), (-0.24, 0.36), (0.02, 0.18)])
+        for dx in (-0.16, 0.0, 0.16):
+            pg.draw.circle(target, color, pt(dx, -0.06), max(2, int(s * 0.045)))
+    elif name == "send":
+        pg.draw.polygon(
+            target, color,
+            [pt(-0.36, -0.02), pt(0.38, -0.34), pt(0.08, 0.36), pt(-0.04, 0.08)],
+            w,
+        )
+        line([(-0.04, 0.08), (0.38, -0.34)])
     elif name == "sun":
         pg.draw.circle(target, color, pt(0, 0), int(s * 0.15))
         for i in range(8):

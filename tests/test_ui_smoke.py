@@ -48,6 +48,7 @@ class UI:
             data_dir=tmp_path / "ui-data",
             settings=AppSettings(**kwargs),
             size=(1280, 840),
+            enable_network=False,
         )
         self.frame()
 

@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 os.environ["SDL_VIDEODRIVER"] = "dummy"
@@ -21,6 +23,7 @@ if str(ROOT) not in sys.path:
 
 import pygame as pg
 
+from checkers.ai import explain_move
 from checkers.config import AppSettings
 from checkers.engine import (
     BLACK,
@@ -32,8 +35,10 @@ from checkers.engine import (
     parse_square,
 )
 from checkers.game import GameSession
+from checkers.network import NetworkNode
 from checkers.ui.app import App
 from checkers.ui.game_screen import GameScene
+from checkers.ui.modals import HintModal
 
 OUT = ROOT / "docs" / "screenshots"
 
@@ -76,13 +81,77 @@ def _editor_board() -> Board:
     return Board.from_pieces(pieces)
 
 
+def _free_port(kind: int) -> int:
+    sock = socket.socket(socket.AF_INET, kind)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+    finally:
+        sock.close()
+
+
+def _network_screenshots(data_dir: Path) -> None:
+    """Снимки лобби и сетевой партии с чатом (loopback, без внешней сети)."""
+
+    udp_a, udp_b = _free_port(socket.SOCK_DGRAM), _free_port(socket.SOCK_DGRAM)
+    tcp_a, tcp_b = _free_port(socket.SOCK_STREAM), _free_port(socket.SOCK_STREAM)
+    node_a = NetworkNode(
+        name="PC-Alice", discovery_port=udp_a,
+        discovery_targets=[("127.0.0.1", udp_b)], tcp_ports=(tcp_a,),
+        announce_interval=0.08, peer_timeout=2.0,
+    )
+    node_b = NetworkNode(
+        name="PC-Bob", discovery_port=udp_b,
+        discovery_targets=[("127.0.0.1", udp_a)], tcp_ports=(tcp_b,),
+        announce_interval=0.08, peer_timeout=2.0,
+    )
+    app = App(
+        data_dir=data_dir,
+        settings=AppSettings(theme="dark", animations=False, ai_level=6, sound=False),
+        size=(1280, 840), network_node=node_a,
+    )
+    node_b.start()
+    try:
+        app.show_network()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not node_a.peers():
+            app.update(0.016)
+            time.sleep(0.01)
+        app.mouse_pos = (-1, -1)
+        _save(app, "network_dark.png")
+
+        scene = app._make_network_game_scene({
+            "session_id": 1, "peer_name": "PC-Bob",
+            "address": "192.168.1.42",
+            "rules": ("russian", "russian_strict", "brazilian", "english"),
+            "initiator": True,
+        })
+        app._set_scene(scene)
+        scene._begin_game(app, "russian", "white")
+        # Наполняем чат для иллюстрации; по сети ничего не отправляется.
+        scene.chat.send_local("Привет! Красивая партия получается.")
+        scene.chat.receive("PC-Bob", "Согласен! Продолжаем игру.", ts=time.time())
+        scene.chat.mark_read()
+        scene.chat_open = True
+        scene._chat_needs_scroll = True
+        scene._last_ping_sent = time.monotonic() + 100.0
+        scene._last_peer_activity = time.monotonic()
+        app.mouse_pos = (-1, -1)
+        _save(app, "network_game_dark.png")
+        app.show_menu()
+    finally:
+        app.shutdown()
+        node_b.stop()
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="shashki-shots-") as temp_dir:
         app = App(
             data_dir=Path(temp_dir),
-            settings=AppSettings(theme="dark", animations=False, ai_level=6),
+            settings=AppSettings(theme="dark", animations=False, ai_level=6, sound=False),
             size=(1280, 840),
+            enable_network=False,
         )
         app.mouse_pos = (-1, -1)
         _save(app, "menu_dark.png")
@@ -102,15 +171,36 @@ def main() -> None:
         app.mouse_pos = (-1, -1)
         _save(app, "game_dark.png")
 
+        # Окно подсказки ИИ и стрелка по доске.
+        scene._clear_selection()
+        hint_move = next(iter(scene.session.legal_moves()))
+        scene.hint_move = hint_move
+        explanation = explain_move(scene.session.rules, scene.session.position, hint_move)
+        app.open_modal(HintModal(hint_move.notation(), explanation.text))
+        app.mouse_pos = (-1, -1)
+        _save(app, "hint_dark.png")
+        app.close_modal()
+
         app.open_editor(board=_editor_board(), turn=BLACK, variant_key="russian")
         app.mouse_pos = (-1, -1)
         _save(app, "editor_dark.png")
+
+        app.show_tutorial()
+        app.mouse_pos = (-1, -1)
+        _save(app, "tutorial_dark.png")
+
+        app.start_tutorial_lesson(2)
+        assert app.scene is not None
+        app.scene._show_hint(app)
+        app.mouse_pos = (-1, -1)
+        _save(app, "lesson_dark.png")
 
         app.show_menu()
         app.update_setting("theme", "light")
         app.mouse_pos = (-1, -1)
         _save(app, "menu_light.png")
         app.shutdown()
+        _network_screenshots(Path(temp_dir) / "network-shots")
 
 
 if __name__ == "__main__":
