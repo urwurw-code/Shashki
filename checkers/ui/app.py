@@ -106,6 +106,16 @@ class App:
 
     # ------------------------------------------------------------------ оформление окна
     def _set_window_icon(self) -> None:
+        icon_path = (
+            Path(__file__).resolve().parents[1]
+            / "assets" / "images" / "shashki_icon.png"
+        )
+        try:
+            pg.display.set_icon(pg.image.load(str(icon_path)))
+            return
+        except (pg.error, FileNotFoundError, OSError):
+            pass
+        # Резервный вариант, если PNG-иконка недоступна.
         icon = pg.Surface((64, 64), pg.SRCALPHA)
         palette = get_palette(self.settings.theme)
         pg.draw.circle(icon, palette.accent, (23, 35), 19)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -17,13 +18,17 @@ VALID_THEMES = ("dark", "light")
 def default_data_dir() -> Path:
     """Папка для сохранений, логов и настроек.
 
-    По умолчанию это ``saved/`` рядом с проектом. Переменная окружения
-    ``SHASHKI_DATA_DIR`` позволяет вынести пользовательские данные.
+    В исходном проекте это ``saved/`` рядом с ``main.py``; в собранном
+    однофайловом EXE — ``saved/`` рядом с исполняемым файлом (а не во
+    временной папке распаковки PyInstaller). Переменная окружения
+    ``SHASHKI_DATA_DIR`` позволяет явно вынести пользовательские данные.
     """
 
     override = os.environ.get("SHASHKI_DATA_DIR")
     if override:
         return Path(override).expanduser()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "saved"
     return PROJECT_ROOT / "saved"
 
 

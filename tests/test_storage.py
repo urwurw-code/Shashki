@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -227,6 +228,19 @@ def test_default_data_dir_can_be_overridden(monkeypatch, tmp_path):
     assert default_data_dir() == tmp_path / "custom"
     monkeypatch.delenv("SHASHKI_DATA_DIR")
     assert default_data_dir().name == "saved"
+
+
+def test_frozen_executable_keeps_data_next_to_exe(monkeypatch, tmp_path):
+    monkeypatch.delenv("SHASHKI_DATA_DIR", raising=False)
+    fake_exe = tmp_path / "Shashki.exe"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    assert default_data_dir() == tmp_path / "saved"
+
+    # Явное переопределение важнее расположения EXE.
+    custom = tmp_path / "portable-data"
+    monkeypatch.setenv("SHASHKI_DATA_DIR", str(custom))
+    assert default_data_dir() == custom
 
 
 def test_load_ignores_extra_metadata(tmp_path):
