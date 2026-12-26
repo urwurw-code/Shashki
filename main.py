@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Точка входа игры «Шашки».
+
+Запуск из корня проекта::
+
+    python main.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+os.environ.setdefault("SDL_VIDEO_CENTERED", "1")
+
+from checkers import __version__
+from checkers.config import default_data_dir
+
+
+def configure_logging(data_dir: Path, *, debug: bool = False) -> None:
+    """Настроить логирование приложения в файл и консоль."""
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("checkers")
+    logger.setLevel(logging.DEBUG if debug else logging.INFO)
+    logger.propagate = False
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:  # pragma: no cover
+            pass
+    formatter = logging.Formatter(
+        "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    file_handler = RotatingFileHandler(
+        data_dir / "checkers.log",
+        maxBytes=768 * 1024,
+        backupCount=2,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    if sys.stderr is not None:
+        console = logging.StreamHandler(sys.stderr)
+        console.setFormatter(formatter)
+        console.setLevel(logging.WARNING if not debug else logging.DEBUG)
+        logger.addHandler(console)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Аргументы командной строки."""
+
+    parser = argparse.ArgumentParser(
+        prog="shashki",
+        description="Шашки: русские, бразильские и английские. Pygame-интерфейс, ИИ 1–10, редактор поля.",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"Шашки {__version__}"
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Папка для сохранений, настроек и лога (по умолчанию saved/ рядом с проектом).",
+    )
+    parser.add_argument(
+        "--debug", action="store_true", help="Подробное логирование и вывод в консоль."
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Запустить приложение; вернуть код выхода."""
+
+    args = build_parser().parse_args(argv)
+    data_dir = Path(args.data_dir).expanduser() if args.data_dir else default_data_dir()
+    configure_logging(data_dir, debug=args.debug)
+    try:
+        from checkers.ui.app import App
+    except ImportError as exc:
+        logging.getLogger("checkers").error(
+            "Не удалось импортировать Pygame. Установите зависимости: "
+            "python -m pip install -r requirements.txt (%s)",
+            exc,
+        )
+        print(
+            "Не удалось запустить игру: не установлен Pygame.\n"
+            "Установите зависимости командой: python -m pip install -r requirements.txt",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        app = App(data_dir=data_dir)
+        app.run()
+    except Exception:
+        logging.getLogger("checkers").exception("Критическая ошибка приложения")
+        raise
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
