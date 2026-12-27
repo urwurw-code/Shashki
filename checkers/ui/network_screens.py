@@ -6,12 +6,14 @@ import hashlib
 import json
 import logging
 import math
+import random
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import pygame as pg
 
+from .. import paths, storage
 from ..engine import (
     BLACK,
     WHITE,
@@ -24,7 +26,7 @@ from ..engine import (
     parse_square,
     position_to_fen,
 )
-from ..game import GameSession
+from ..game import GameSession, PlayerInfo
 from ..network import (
     ChatError,
     ChatRoom,
@@ -32,9 +34,10 @@ from ..network import (
     ProtocolError,
 )
 from ..network import protocol
+from ..sides import color_word
 from .base import Scene
 from .board_view import BoardGeometry, MoveAnimation, make_geometry
-from .modals import ConfirmModal, RouteChoiceModal
+from .modals import ConfirmModal, GameMenuModal, RouteChoiceModal
 from .theme import mix
 from .topbar import draw_top_bar, handle_common_action
 from .widgets import (
@@ -172,6 +175,7 @@ class NetworkScene(Scene):
         self._awaiting_connect = False
         self._active = False
         self._last_refresh = 0.0
+        self._name_conflict_checked = False
 
     # ------------------------------------------------------------------ жизненный цикл
     def enter(self, app: "App") -> None:
@@ -180,6 +184,7 @@ class NetworkScene(Scene):
         self._awaiting_connect = bool(
             app.network_node is not None and app.network_node.is_connecting
         )
+        self._name_conflict_checked = False
         self._waiting_label = ""
         self._last_refresh = time.monotonic()
         if app.network_node is not None:
@@ -412,6 +417,29 @@ class NetworkScene(Scene):
 
     def update(self, dt: float, app: "App") -> None:
         node = app.network_node
+        if (
+            not self._name_conflict_checked
+            and self._active
+            and node is not None
+            and node.discovery is not None
+        ):
+            raw_peers = node.discovery.peers()
+            if any(peer.name == node.name for peer in raw_peers):
+                self._name_conflict_checked = True
+
+                def change_name(a: "App") -> None:
+                    from .settings_modal import SettingsModal
+
+                    a.open_modal(SettingsModal())
+
+                app.open_modal(ConfirmModal(
+                    "Имя уже используется",
+                    f"В сети уже есть игрок с именем «{node.name}». "
+                    "Чтобы вас различали в списке и чате, измените имя в настройках.",
+                    change_name, confirm_label="Изменить имя", cancel_label="Оставить",
+                    icon="users",
+                ))
+                return
         if self._awaiting_connect and node is not None and not node.is_connecting:
             self._awaiting_connect = False
             self._waiting_label = ""
@@ -751,7 +779,17 @@ class NetworkScene(Scene):
         width, height = surface.get_size()
         compact = height < 720
         now = time.monotonic()
-        bar_h = draw_top_bar(surface, app, self, show_back=True, title="Сетевая игра")
+        compact_top = width < 1130
+        right_actions = (
+            ("pause", "" if compact_top else "Пауза", "pause"),
+            ("rules", "" if compact_top else "Правила", "book"),
+            ("settings", "" if compact_top else "Настройки", "gear"),
+            ("theme", "", "sun" if app.settings.theme == "dark" else "moon"),
+        )
+        bar_h = draw_top_bar(
+            surface, app, self, show_back=True, title="Сетевая игра",
+            right=right_actions,
+        )
         margin_x = _clamp(width * 0.04, 20, 54)
         content_w = width - margin_x * 2
         top = bar_h + (14 if compact else 20)
@@ -864,6 +902,16 @@ class NetworkGameScene(Scene):
         return bool(self.online)
 
     @property
+    def can_switch_sides(self) -> bool:
+        """В сетевой партии менять стороны после начала нельзя."""
+
+        return False
+
+    @property
+    def side_switch_hint(self) -> str:
+        return "В сетевой партии смена стороны недоступна"
+
+    @property
     def _interactive(self) -> bool:
         if (
             not self._active
@@ -895,6 +943,8 @@ class NetworkGameScene(Scene):
             preferred = app.settings.variant
             if preferred in self.common_rules:
                 self.chosen_variant = preferred
+            if app.settings.default_side in (WHITE, BLACK, "random"):
+                self.chosen_color = app.settings.default_side
         self._ensure_chat(app)
         self._refresh_legal()
 
@@ -917,7 +967,12 @@ class NetworkGameScene(Scene):
         name = app.network_node.name if app.network_node is not None else "Вы"
         if self.chat is None or self.chat.local_name != protocol.sanitize_name(name):
             self.chat = ChatRoom(name, enabled=False)
-        self.chat.set_enabled(self.phase == "playing" and self.online and not self.offline_mode)
+        self.chat.set_enabled(
+            self.phase == "playing"
+            and self.online
+            and not self.offline_mode
+            and bool(app.settings.network.chat_enabled)
+        )
 
     def _refresh_legal(self) -> None:
         if (
@@ -1076,15 +1131,19 @@ class NetworkGameScene(Scene):
                 self._start_error = ""
         elif action.startswith("setup.color:"):
             value = action.split(":", 1)[1]
-            if self.phase == "setup" and self.initiator and value in (WHITE, BLACK):
+            if self.phase == "setup" and self.initiator and value in (WHITE, BLACK, "random"):
                 self.chosen_color = value
         elif action == "setup.propose":
             if self.phase == "setup" and self.initiator:
                 self._propose_game(app)
         elif action == "confirm.accept":
             self._accept_pending_start(app)
+        elif action == "confirm.swap":
+            self._accept_pending_start(app, swap=True)
         elif action == "confirm.decline":
             self._decline_pending_start(app)
+        elif action == "pause":
+            app.open_modal(GameMenuModal())
         elif action == "leave":
             self._request_leave(app)
         elif action == "resign":
@@ -1111,9 +1170,12 @@ class NetworkGameScene(Scene):
 
     # ------------------------------------------------------------------ настройка партии
     def _propose_game(self, app: "App") -> None:
-        if self.chosen_variant not in self.common_rules or self.chosen_color not in (WHITE, BLACK):
+        if self.chosen_variant not in self.common_rules or self.chosen_color not in (
+            WHITE, BLACK, "random"
+        ):
             return
         self._start_error = ""
+        app.update_setting("default_side", self.chosen_color)
         if not self._send(app, protocol.make_start_request(
             variant=self.chosen_variant, initiator_color=self.chosen_color
         )):
@@ -1134,7 +1196,9 @@ class NetworkGameScene(Scene):
             return
         variant_key = str(message.get("variant", ""))
         initiator_color = message.get("initiator_color")
-        if variant_key not in self.common_rules or initiator_color not in (WHITE, BLACK):
+        if variant_key not in self.common_rules or initiator_color not in (
+            WHITE, BLACK, "random"
+        ):
             self._send(app, protocol.make_start_response(
                 accepted=False, reason="Выбраны недоступные правила"
             ))
@@ -1144,14 +1208,32 @@ class NetworkGameScene(Scene):
         self.phase = "confirm_start"
         app.sound.play("click")
 
-    def _accept_pending_start(self, app: "App") -> None:
+    def _accept_pending_start(self, app: "App", *, swap: bool = False) -> None:
         if self.phase != "confirm_start" or self.pending_request is None:
             return
-        variant_key, initiator_color = self.pending_request
-        if not self._send(app, protocol.make_start_response(accepted=True)):
+        variant_key, requested = self.pending_request
+        if requested == "random":
+            if swap:
+                return
+            if not self._send(app, protocol.make_start_response(
+                accepted=True, initiator_color="random"
+            )):
+                return
+            self.chosen_variant = variant_key
+            self.pending_request = None
+            self.phase = "waiting_draw"
+            app.update_setting("default_side", "random")
+            app.toast("Жребий определяет цвет — ожидаем результат соперника.", "info")
+            return
+        final_initiator = requested if not swap else opponent(requested)
+        if not self._send(app, protocol.make_start_response(
+            accepted=True, initiator_color=final_initiator
+        )):
             return
         self.pending_request = None
-        self._begin_game(app, variant_key, opponent(initiator_color))
+        own_color = opponent(final_initiator)
+        app.update_setting("default_side", own_color)
+        self._begin_game(app, variant_key, own_color)
 
     def _decline_pending_start(self, app: "App") -> None:
         if self.phase != "confirm_start" or self.pending_request is None:
@@ -1173,7 +1255,22 @@ class NetworkGameScene(Scene):
             return
         self.awaiting_start_response = False
         if message.get("accepted") is True:
-            self._begin_game(app, self.chosen_variant, self.chosen_color)
+            if self.chosen_color == "random":
+                drawn = random.choice((WHITE, BLACK))
+                if not self._send(app, protocol.make_side_draw(initiator_color=drawn)):
+                    return
+                self._begin_game(app, self.chosen_variant, drawn)
+                app.toast(f"Жребий: вы играете {color_word(drawn)}.", "info")
+            else:
+                final = message.get("initiator_color", self.chosen_color)
+                if final not in (WHITE, BLACK):
+                    final = self.chosen_color
+                self._begin_game(app, self.chosen_variant, final)
+                if final != self.chosen_color:
+                    app.toast(
+                        "Соперник выбрал противоположную сторону — вы поменялись цветами.",
+                        "info",
+                    )
         else:
             reason = str(message.get("reason") or "Соперник отклонил настройки.")
             self.phase = "setup"
@@ -1183,6 +1280,16 @@ class NetworkGameScene(Scene):
                 "info",
             )
 
+    def _handle_side_draw(self, message: dict[str, Any], app: "App") -> None:
+        if self.initiator or self.phase != "waiting_draw":
+            return
+        initiator_color = message.get("initiator_color")
+        if initiator_color not in (WHITE, BLACK):
+            return
+        local_color = opponent(initiator_color)
+        self._begin_game(app, self.chosen_variant, local_color)
+        app.toast(f"Жребий: вы играете {color_word(local_color)}.", "info")
+
     def _begin_game(self, app: "App", variant_key: str, local_color: str) -> None:
         if variant_key not in VARIANTS or local_color not in (WHITE, BLACK):
             app.toast("Не удалось начать партию: недоступные настройки.", "error")
@@ -1190,7 +1297,19 @@ class NetworkGameScene(Scene):
         self.chosen_variant = variant_key
         self.local_color = local_color
         try:
-            self.session = GameSession(variant_key, mode="pvp")
+            local_name = (
+                app.network_node.name if app.network_node is not None else "Вы"
+            )
+            players = {
+                local_color: PlayerInfo(protocol.sanitize_name(local_name, "Вы"), "human"),
+                opponent(local_color): PlayerInfo(
+                    protocol.sanitize_name(self.peer_name, "PC"), "human"
+                ),
+            }
+            self.session = GameSession(
+                variant_key, mode="pvp", human_color=local_color,
+                players=players, network_game=True,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Не удалось создать сетевую партию")
             app.toast(f"Не удалось начать партию: {exc}", "error")
@@ -1259,6 +1378,8 @@ class NetworkGameScene(Scene):
             self._handle_start_request(message, app)
         elif mtype == "start_response":
             self._handle_start_response(message, app)
+        elif mtype == "side_draw":
+            self._handle_side_draw(message, app)
         elif mtype == "resign":
             if self.session is not None and not self.session.is_over:
                 self.session.resign(opponent(self.local_color))
@@ -1452,6 +1573,11 @@ class NetworkGameScene(Scene):
         if self.session.is_over:
             self._finish_game(app)
             return
+        if self.offline_mode and app.settings.auto_save_on_exit:
+            try:
+                storage.autosave_game(self.session, app.autosave_path)
+            except OSError:
+                logger.debug("Не удалось автосохранить офлайн-партию", exc_info=True)
         self._refresh_legal()
         if not self.online:
             return
@@ -1514,10 +1640,23 @@ class NetworkGameScene(Scene):
                 self.chat.set_enabled(False)
             self._blur_chat()
             self.chat_open = False
+            saved_snapshot = False
+            if app.settings.auto_save_on_exit:
+                try:
+                    self.session.network_game = True
+                    storage.autosave_game(self.session, app.autosave_path)
+                    saved_snapshot = True
+                except OSError:
+                    logger.debug("Не удалось сохранить партию при обрыве", exc_info=True)
+            snapshot_note = (
+                "\n\nПартия сохранена в автосохранение — её можно будет продолжить "
+                "при следующем запуске."
+                if saved_snapshot else ""
+            )
             app.open_modal(ConfirmModal(
                 "Связь потеряна",
                 f"{reason}\n\nСоединение с соперником прервано. Можно продолжить эту "
-                "партию локально за обе стороны или завершить её.",
+                "партию локально за обе стороны или завершить её." + snapshot_note,
                 lambda a: self._continue_offline(a),
                 confirm_label="Продолжить офлайн",
                 cancel_label="Завершить партию",
@@ -1543,6 +1682,8 @@ class NetworkGameScene(Scene):
 
     def _end_after_disconnect(self, app: "App") -> None:
         self._disconnect_prompted = False
+        if app.settings.auto_save_on_exit:
+            storage.clear_autosave(app.autosave_path)
         app.show_network()
 
     def _handle_desync(self, app: "App", reason: str) -> None:
@@ -1590,7 +1731,9 @@ class NetworkGameScene(Scene):
             "chat": self.chat.history() if self.chat is not None else [],
         }
         filename = f"network_desync_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-        path = app.data_dir / filename
+        logs_dir = paths.logs_dir(app.data_dir)
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        path = logs_dir / filename
         try:
             path.write_text(
                 json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -1615,6 +1758,12 @@ class NetworkGameScene(Scene):
         if self.chat is not None:
             self.chat.set_enabled(False)
         self._save_network_chat_log(app)
+        if self.offline_mode and app.settings.auto_save_on_exit:
+            try:
+                storage.save_game(self.session, app.last_finished_path)
+                storage.clear_autosave(app.autosave_path)
+            except OSError:
+                logger.debug("Не удалось сохранить итог офлайн-партии", exc_info=True)
         outcome = self.session.outcome
         if outcome is not None:
             if outcome.winner is None:
@@ -1637,7 +1786,9 @@ class NetworkGameScene(Scene):
             "messages": self.chat.history(),
         }
         try:
-            (app.data_dir / "network_chat.json").write_text(
+            logs_dir = paths.logs_dir(app.data_dir)
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / "network_chat.json").write_text(
                 json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
             )
         except OSError as exc:
@@ -1716,7 +1867,9 @@ class NetworkGameScene(Scene):
                     return
             if (
                 not self._disconnect_prompted
-                and self.phase in ("playing", "setup", "waiting_start", "confirm_start")
+                and self.phase in (
+                    "playing", "setup", "waiting_start", "confirm_start", "waiting_draw"
+                )
                 and now - self._last_peer_activity > protocol.INACTIVITY_TIMEOUT
             ):
                 self._handle_connection_lost(
@@ -1737,12 +1890,25 @@ class NetworkGameScene(Scene):
             resigner = opponent(winner) if winner is not None else self.session.turn
             text = "Вы сдались." if resigner == self.local_color else f"{self.peer_name} сдался."
         elif reason == "no_moves":
-            loser = self.session.turn
-            text = (
-                "У вас не осталось допустимых ходов."
-                if loser == self.local_color
-                else f"У {self.peer_name} не осталось допустимых ходов."
-            )
+            if self.session.variant.is_podavki:
+                winner_color = winner if winner is not None else self.session.turn
+                if winner_color == self.local_color:
+                    text = (
+                        f"У {self.peer_name} не осталось допустимых ходов — "
+                        "в поддавках побеждаете вы."
+                    )
+                else:
+                    text = (
+                        "У вас не осталось допустимых ходов — "
+                        "в поддавках побеждает соперник."
+                    )
+            else:
+                loser = self.session.turn
+                text = (
+                    "У вас не осталось допустимых ходов."
+                    if loser == self.local_color
+                    else f"У {self.peer_name} не осталось допустимых ходов."
+                )
         elif reason == "repetition":
             text = "Позиция повторилась трижды — зафиксирована ничья."
         elif reason == "king_only":
@@ -1750,6 +1916,8 @@ class NetworkGameScene(Scene):
             text = (
                 f"{plies} ходов только дамками без взятий — зафиксирована ничья."
             )
+        elif reason == "quiet_limit":
+            text = "15 ходов каждой стороны без взятия — в поддавках зафиксирована ничья."
         else:
             text = "Партия завершена."
         return title, text, icon, accent
@@ -1806,7 +1974,7 @@ class NetworkGameScene(Scene):
         )
         y += 17
         gap = 8
-        cols = 2
+        cols = 3
         chip_w = (iw - gap * (cols - 1)) // cols
         chip_h = 40 if compact else 44
         for index, key in enumerate(self.common_rules):
@@ -1832,15 +2000,16 @@ class NetworkGameScene(Scene):
         )
         y += 17
         color_gap = 8
-        color_w = (iw - color_gap) // 2
-        for index, (color, label, hint) in enumerate((
-            (WHITE, "Белые", "Первый ход"),
-            (BLACK, "Чёрные", "Ход вторым"),
+        color_w = (iw - color_gap * 2) // 3
+        for index, (color, label) in enumerate((
+            (WHITE, "Белые"),
+            (BLACK, "Чёрные"),
+            ("random", "Случайно"),
         )):
             rect = pg.Rect(x + index * (color_w + color_gap), y, color_w, chip_h + 4)
             active = self.chosen_color == color
             draw_button(
-                surface, book, palette, rect, f"{label}  ·  {hint}",
+                surface, book, palette, rect, label,
                 style="soft" if active else "secondary",
                 hovered=rect.collidepoint(app.mouse_pos),
                 font_size=12 if compact else 13, bold=active, radius=11,
@@ -1888,11 +2057,20 @@ class NetworkGameScene(Scene):
             surface, "Ожидание соперника", (cx, card.y + 112),
             family="display", size=27, color=palette.text, bold=True, anchor="midtop",
         )
-        if self.initiator and self.awaiting_start_response:
-            variant = get_variant(self.chosen_variant)
-            color_name = "белыми" if self.chosen_color == WHITE else "чёрными"
+        if self.phase == "waiting_draw":
             text = (
-                f"Вы предложили вариант «{variant.name}» и игру {color_name}.\n\n"
+                f"{self.peer_name} бросает жребий.\n\n"
+                "Результат — ваш цвет в партии — появится автоматически."
+            )
+        elif self.initiator and self.awaiting_start_response:
+            variant = get_variant(self.chosen_variant)
+            if self.chosen_color == "random":
+                choice_text = "случайный выбор стороны (жребий)"
+            else:
+                color_name = "белыми" if self.chosen_color == WHITE else "чёрными"
+                choice_text = f"игру {color_name}"
+            text = (
+                f"Вы предложили вариант «{variant.name}» и {choice_text}.\n\n"
                 f"Ожидаем подтверждения от {self.peer_name}…"
             )
         else:
@@ -1950,36 +2128,57 @@ class NetworkGameScene(Scene):
             surface, variant.tagline, (x + 16, variant_rect.y + 56),
             family="body", size=11, color=palette.text_muted, max_width=iw - 32,
         )
-        color_line = (
-            f"{self.peer_name} играет белыми, вы — чёрными."
-            if initiator_color == WHITE
-            else f"{self.peer_name} играет чёрными, вы — белыми."
-        )
+        if initiator_color == "random":
+            color_line = (
+                f"{self.peer_name} выбрал «Случайно»: жребий определит, "
+                "кто играет белыми."
+            )
+            note = "Подтвердите — после этого жребий определит цвет, и партия начнётся."
+        else:
+            color_line = (
+                f"{self.peer_name} играет белыми, вы — чёрными."
+                if initiator_color == WHITE
+                else f"{self.peer_name} играет чёрными, вы — белыми."
+            )
+            note = (
+                "Подтвердите распределение или выберите игру за противоположную сторону "
+                "(тогда стороны поменяются)."
+            )
         book.text(
             surface, color_line, (x, variant_rect.bottom + 16),
             family="body", size=14, color=palette.text, bold=True, max_width=iw,
         )
         book.text(
-            surface, "Проверьте правила и цвет. После подтверждения начнётся партия.",
-            (x, variant_rect.bottom + 42), family="body", size=12,
+            surface, note, (x, variant_rect.bottom + 42), family="body", size=12,
             color=palette.text_muted, max_width=iw,
         )
         btn_h = 44
         btn_y = card.bottom - 28 - btn_h
-        gap = 10
-        decline = pg.Rect(x, btn_y, (iw - gap) // 2, btn_h)
-        accept = pg.Rect(decline.right + gap, btn_y, iw - (iw - gap) // 2 - gap, btn_h)
+        gap = 8
+        btn_w = (iw - gap * 2) // 3
+        decline = pg.Rect(x, btn_y, btn_w, btn_h)
+        swap = pg.Rect(decline.right + gap, btn_y, btn_w, btn_h)
+        accept = pg.Rect(swap.right + gap, btn_y, iw - btn_w * 2 - gap * 2, btn_h)
+        can_swap = initiator_color != "random"
         draw_button(
             surface, book, palette, decline, "Отклонить",
             style="secondary", hovered=decline.collidepoint(app.mouse_pos),
-            font_size=14,
+            font_size=13,
         )
         draw_button(
-            surface, book, palette, accept, "Принять и начать", icon="play",
+            surface, book, palette, swap, "За противоположную",
+            style="secondary", enabled=can_swap,
+            hovered=can_swap and swap.collidepoint(app.mouse_pos),
+            font_size=11 if can_swap else 11,
+        )
+        draw_button(
+            surface, book, palette, accept, "Подтвердить", icon="check",
             style="primary", hovered=accept.collidepoint(app.mouse_pos),
-            font_size=14, icon_size=17,
+            font_size=13, icon_size=16,
         )
         self.register_hit("confirm.decline", decline)
+        if can_swap:
+            self.register_hit("confirm.swap", swap)
         self.register_hit("confirm.accept", accept)
 
     # ------------------------------------------------------------------ отрисовка: партия
@@ -2017,10 +2216,15 @@ class NetworkGameScene(Scene):
             (x, y), family="body", size=11, color=palette.text_muted, max_width=iw,
         )
         y += 18
-        color_name = "Белые" if self.local_color == WHITE else "Чёрные"
+        local_name = (
+            self.session.players[self.local_color].name
+            if self.session is not None
+            else (app.network_node.name if app.network_node is not None else "Вы")
+        )
         book.text(
-            surface, f"Ваш цвет: {color_name}", (x, y),
-            family="body", size=11, color=palette.text_muted,
+            surface, f"Вы играете: {color_word(self.local_color)} · {local_name}",
+            (x, y), family="body", size=11, color=palette.accent, bold=True,
+            max_width=iw,
         )
         y += 18
         if self.phase == "finished":
@@ -2301,12 +2505,12 @@ class NetworkGameScene(Scene):
         top = bar_h + _clamp(height * 0.022, 13, 22)
         bottom = height - _clamp(height * 0.025, 14, 22)
         area = pg.Rect(margin_x, top, width - margin_x * 2, bottom - top)
-        if self.phase in ("setup", "waiting_start", "confirm_start"):
+        if self.phase in ("setup", "waiting_start", "confirm_start", "waiting_draw"):
             self._geometry = None
             self._chat_rect = None
             if self.phase == "setup":
                 self._draw_setup_card(surface, app, area, now)
-            elif self.phase == "waiting_start":
+            elif self.phase in ("waiting_start", "waiting_draw"):
                 self._draw_waiting_card(surface, app, area, now)
             else:
                 self._draw_confirm_card(surface, app, area, now)

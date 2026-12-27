@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pygame as pg
 
+from .. import storage
 from ..ai import HINT_LEVEL, explain_move, grade_move
 from ..engine import (
     BLACK,
@@ -18,11 +19,13 @@ from ..engine import (
     Outcome,
     opponent,
 )
-from ..game import GameSession, save_game
+from ..game import GameSession, SideSwitchEntry
+from ..sides import color_word, instrumental_color
 from .base import Scene
 from .board_view import BoardGeometry, MoveAnimation, make_geometry
 from .modals import (
     ConfirmModal,
+    GameMenuModal,
     HintModal,
     ResultModal,
     RouteChoiceModal,
@@ -151,6 +154,20 @@ class GameScene(Scene):
             and not self.ai_thinking
         )
 
+    @property
+    def can_switch_sides(self) -> bool:
+        """Доступна ли кнопка «Сменить сторону» в меню партии."""
+
+        return bool(self._active and self.session.can_switch_sides)
+
+    @property
+    def side_switch_hint(self) -> str:
+        if self.session.network_game:
+            return "В сетевой партии смена стороны недоступна"
+        if self.session.is_over:
+            return "Смена стороны недоступна после окончания партии"
+        return ""
+
     # ------------------------------------------------------------------ события
     def handle_event(self, event: pg.event.Event, app: "App") -> None:
         if event.type == pg.MOUSEMOTION:
@@ -207,6 +224,8 @@ class GameScene(Scene):
             self._undo(app)
         elif action == "hint":
             self._request_hint(app)
+        elif action == "pause":
+            app.open_modal(GameMenuModal())
         elif action == "new":
             self._new_game(app)
         elif action == "resign":
@@ -260,6 +279,53 @@ class GameScene(Scene):
                 self._request_move_choice(candidates, app)
                 return
             self._clear_selection()
+
+    def switch_sides(self, app: "App") -> None:
+        """Сменить стороны в локальной партии или игре против ИИ.
+
+        Позиция, очередь хода и часы сохраняются; меняется только то, кто
+        играет белыми и чёрными. В игре с ИИ после смены ход автоматически
+        передаётся компьютеру, если его очередь.
+        """
+
+        if not self._active:
+            return
+        if not self.session.can_switch_sides:
+            hint = self.side_switch_hint or "Смена стороны сейчас недоступна."
+            app.toast(hint, "info")
+            return
+        app.ai_service.cancel()
+        self.ai_thinking = False
+        self._clear_hint()
+        self.anim = None
+        self.promo_flash = None
+        self._clear_selection()
+        self.cursor = None
+        self.keyboard_mode = False
+        self._refresh_hints()
+        try:
+            self.session.switch_sides()
+        except ValueError as exc:
+            logger.info("Смена стороны недоступна: %s", exc)
+            return
+        self._refresh_hints()
+        if self.session.mode == "ai":
+            message = (
+                "Стороны изменены. Теперь вы играете "
+                f"{instrumental_color(self.session.human_color)}."
+            )
+        else:
+            p = self.session.players
+            message = (
+                f"Стороны изменены. Теперь {p[WHITE].name} играет белыми, "
+                f"{p[BLACK].name} — чёрными."
+            )
+        app.toast(message, "info", duration=4.0)
+        app.sound.play("click")
+        if hasattr(app, "autosave_current_game"):
+            app.autosave_current_game()
+        if self.session.is_ai_turn:
+            self._start_ai(app)
 
     def _request_hint(self, app: "App") -> None:
         """Попросить ИИ предложить сильный ход и объяснить его идею."""
@@ -387,6 +453,8 @@ class GameScene(Scene):
             app.ai_service.cancel()
         self._clear_hint()
         self.session.apply_move(canonical, by_ai=by_ai)
+        if hasattr(app, "autosave_current_game"):
+            app.autosave_current_game()
         self._clear_selection()
         self.cursor = None
         self.keyboard_mode = False
@@ -509,25 +577,45 @@ class GameScene(Scene):
             else:
                 text = "Белые сдались." if resigner == WHITE else "Чёрные сдались."
         elif reason == "no_moves":
-            loser = session.turn
-            if session.mode == "ai":
-                text = (
-                    "У вас не осталось допустимых ходов."
-                    if loser == session.human_color
-                    else "У ИИ не осталось допустимых ходов."
-                )
+            if session.variant.is_podavki:
+                winner_color = winner if winner is not None else session.turn
+                loser = opponent(winner_color)
+                if session.mode == "ai":
+                    text = (
+                        "У вас не осталось допустимых ходов — в поддавках это победа."
+                        if winner_color == session.human_color
+                        else "У ИИ не осталось допустимых ходов — в поддавках побеждает он."
+                    )
+                else:
+                    text = (
+                        f"У {session.players[loser].name} не осталось допустимых ходов — "
+                        f"в поддавках побеждает {session.players[winner_color].name}."
+                    )
             else:
-                text = (
-                    "У белых не осталось допустимых ходов."
-                    if loser == WHITE
-                    else "У чёрных не осталось допустимых ходов."
-                )
+                loser = session.turn
+                if session.mode == "ai":
+                    text = (
+                        "У вас не осталось допустимых ходов."
+                        if loser == session.human_color
+                        else "У ИИ не осталось допустимых ходов."
+                    )
+                else:
+                    text = (
+                        "У белых не осталось допустимых ходов."
+                        if loser == WHITE
+                        else "У чёрных не осталось допустимых ходов."
+                    )
         elif reason == "repetition":
             text = "Позиция повторилась трижды — зафиксирована ничья."
         elif reason == "king_only":
             text = (
                 f"{session.variant.king_only_draw_plies // 2} ходов только дамками "
                 "без взятий — зафиксирована ничья."
+            )
+        elif reason == "quiet_limit":
+            text = (
+                "15 ходов каждой стороны без взятия — "
+                "в поддавках зафиксирована ничья."
             )
         else:
             text = "Партия завершена."
@@ -546,6 +634,10 @@ class GameScene(Scene):
         if self._result_announced == outcome:
             return
         self._result_announced = outcome
+        if hasattr(app, "autosave_current_game"):
+            # Сдача и другие пути окончания партии тоже переносят автосейв
+            # в saves/last_finished.json и убирают autosave.json.
+            app.autosave_current_game()
         self.anim = None
         self.ai_thinking = False
         self._clear_hint()
@@ -570,9 +662,13 @@ class GameScene(Scene):
 
         def rematch() -> None:
             if session.mode == "ai":
-                app.start_ai_game(session.ai_level, session.variant.key)
+                app.prepare_ai_game(session.ai_level, session.variant.key)
             else:
-                app.start_pvp(session.variant.key)
+                app.prepare_pvp(
+                    session.variant.key,
+                    first_name=session.players[session.human_color].name,
+                    second_name=session.players[opponent(session.human_color)].name,
+                )
 
         app.open_modal(
             ResultModal(
@@ -594,26 +690,36 @@ class GameScene(Scene):
         self._clear_hint()
         self.anim = None
         self.promo_flash = None
-        before_len = len(self.session.history)
-        self.session.undo()
-        undone = before_len - len(self.session.history)
+        before_len = len(self.session.timeline)
+        removed_entry = self.session.undo()
+        undone = before_len - len(self.session.timeline)
         self._result_announced = None
         self._clear_selection()
         self.cursor = None
         self.keyboard_mode = False
         self._refresh_hints()
         app.sound.play("undo")
-        if undone <= 1:
+        if hasattr(app, "autosave_current_game"):
+            app.autosave_current_game()
+        if isinstance(removed_entry, SideSwitchEntry):
+            app.toast("Смена стороны отменена.", "info")
+        elif undone <= 1:
             app.toast("Ход отменён.", "info")
         else:
             app.toast(f"Отменено ходов: {undone}.", "info")
+        if self.session.is_ai_turn and not self.session.is_over:
+            self._start_ai(app)
 
     def _restart_same(self, app: "App") -> None:
         session = self.session
         if session.mode == "ai":
-            app.start_ai_game(session.ai_level, session.variant.key)
+            app.prepare_ai_game(session.ai_level, session.variant.key)
         else:
-            app.start_pvp(session.variant.key)
+            app.prepare_pvp(
+                session.variant.key,
+                first_name=session.players[session.human_color].name,
+                second_name=session.players[opponent(session.human_color)].name,
+            )
 
     def _new_game(self, app: "App") -> None:
         if self.session.history or self.session.is_over:
@@ -666,30 +772,10 @@ class GameScene(Scene):
         )
 
     def _save(self, app: "App") -> None:
-        try:
-            save_game(self.session, app.save_path)
-        except OSError as exc:
-            logger.exception("Ошибка сохранения партии")
-            app.toast(f"Не удалось сохранить партию: {exc}", "error")
-        else:
-            app.toast(
-                "Партия сохранена. Продолжить её можно из главного меню.",
-                "success",
-            )
+        app.open_save_dialog()
 
     def _load(self, app: "App") -> None:
-        if not app.save_path.exists():
-            app.toast("Сохранённая партия не найдена.", "info")
-            return
-        app.open_modal(
-            ConfirmModal(
-                "Загрузить сохранённую партию?",
-                "Текущая партия будет заменена сохранённой.",
-                lambda a: a.load_saved_game(announce=True),
-                confirm_label="Загрузить", cancel_label="Отмена",
-                icon="folder",
-            )
-        )
+        app.open_load_dialog()
 
     def _open_editor(self, app: "App") -> None:
         session = self.session
@@ -715,10 +801,15 @@ class GameScene(Scene):
 
     def _request_menu(self, app: "App") -> None:
         if self.session.history and not self.session.is_over:
+            saved_note = (
+                "Партия будет автоматически сохранена для продолжения."
+                if app.settings.auto_save_on_exit
+                else "Автосохранение отключено — текущая партия не сохранится."
+            )
             app.open_modal(
                 ConfirmModal(
                     "Выйти в главное меню?",
-                    "Текущая партия не сохранена. При необходимости вернитесь и нажмите «Сохранить».",
+                    saved_note,
                     lambda a: a.show_menu(),
                     confirm_label="Выйти в меню", cancel_label="Остаться",
                     icon="home",
@@ -758,6 +849,7 @@ class GameScene(Scene):
         compact_top = width < 1130
         if compact_top:
             right_actions = (
+                ("pause", "", "pause"),
                 ("flip", "", "flip"),
                 ("editor", "", "edit"),
                 ("rules", "", "book"),
@@ -766,6 +858,7 @@ class GameScene(Scene):
             )
         else:
             right_actions = (
+                ("pause", "Пауза", "pause"),
                 ("flip", "Повернуть", "flip"),
                 ("editor", "Редактор", "edit"),
                 ("rules", "Правила", "book"),
@@ -857,7 +950,7 @@ class GameScene(Scene):
         undo_enabled = self.session.can_undo()
         hint_enabled = self._interactive and not self.hint_thinking
         resign_enabled = not self.session.is_over
-        load_enabled = app.save_path.exists()
+        load_enabled = bool(storage.list_saved_games(app.data_dir))
 
         hint_rect = pg.Rect(inner_x, action_top, col_w, undo_h)
         undo_rect = pg.Rect(hint_rect.right + btn_gap, action_top, inner_w - col_w - btn_gap, undo_h)
@@ -951,6 +1044,18 @@ class GameScene(Scene):
             mode_text, bg=palette.surface_alt, fg=palette.text_muted,
             size=10, pad_x=10, pad_y=4, border=palette.border_soft,
         )
+        if session.mode == "ai":
+            side_line = f"Вы играете: {color_word(session.human_color)}"
+        else:
+            side_line = (
+                f"Первый игрок: {session.players[session.human_color].name} — "
+                f"{color_word(session.human_color)}"
+            )
+        book.text(
+            surface, side_line, (x, y + 16),
+            family="body", size=10, color=palette.accent, bold=True,
+            max_width=iw,
+        )
 
         # Заголовок статуса.
         outcome = session.outcome
@@ -965,9 +1070,10 @@ class GameScene(Scene):
         elif session.mode == "ai":
             status_title = "Ваш ход"
         else:
-            status_title = "Ход белых" if session.turn == WHITE else "Ход чёрных"
+            mover = session.players[session.turn].name
+            status_title = f"Ход: {mover} ({color_word(session.turn)})"
         title_size = 25 if small else 28
-        title_y = y + (26 if small else 29)
+        title_y = y + (38 if small else 42)
         book.text(
             surface, status_title, (x, title_y),
             family="display", size=title_size, color=palette.text, bold=True,
@@ -1025,11 +1131,8 @@ class GameScene(Scene):
             pg.draw.circle(surface, rim, (ccx, ccy + 1), 11)
             pg.draw.circle(surface, body, (ccx, ccy), 9)
             pg.draw.circle(surface, palette.surface_alt, (ccx, ccy), 3)
-            # Имя.
-            if session.mode == "ai":
-                name = "Вы" if color == session.human_color else "ИИ"
-            else:
-                name = "Белые" if color == WHITE else "Чёрные"
+            # Имя игрока из GameState.
+            name = session.players[color].name
             book.text(
                 surface, name, (px + 37, players_y + (7 if small else 9)),
                 family="body", size=12 if small else 13, color=palette.text, bold=True,
@@ -1069,25 +1172,30 @@ class GameScene(Scene):
 
     def _move_rows(self) -> list[tuple[int, str | None, str | None]]:
         rows: list[tuple[int, str | None, str | None]] = []
-        history = self.session.history
-        index = 0
         number = 1
-        while index < len(history):
-            entry = history[index]
-            if entry.mover == WHITE:
-                white_text: str | None = entry.notation
-                black_text: str | None = None
-                if index + 1 < len(history) and history[index + 1].mover == BLACK:
-                    black_text = history[index + 1].notation
-                    index += 2
-                else:
-                    index += 1
-                rows.append((number, white_text, black_text))
-                number += 1
+        white_text: str | None = None
+        for event in self.session.timeline:
+            if isinstance(event, SideSwitchEntry):
+                if white_text is not None:
+                    rows.append((number, white_text, None))
+                    number += 1
+                    white_text = None
+                rows.append((number, "смена стороны", None))
+                continue
+            if event.mover == WHITE:
+                if white_text is not None:
+                    rows.append((number, white_text, None))
+                    number += 1
+                white_text = event.notation
             else:
-                rows.append((number, None, entry.notation))
+                if white_text is not None:
+                    rows.append((number, white_text, event.notation))
+                    white_text = None
+                else:
+                    rows.append((number, None, event.notation))
                 number += 1
-                index += 1
+        if white_text is not None:
+            rows.append((number, white_text, None))
         return rows
 
     def _draw_history_card(

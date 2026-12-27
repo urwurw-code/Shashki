@@ -9,12 +9,19 @@ from typing import Any
 
 import pygame as pg
 
-from .. import __version__
+from .. import __version__, paths, storage
 from ..ai import get_level
-from ..config import AppSettings, default_data_dir
-from ..engine import WHITE, Color, Position, VARIANTS, get_variant
-from ..game import GameSession, SaveError, load_game
+from ..config import AppSettings
+from ..engine import BLACK, WHITE, Color, Position, VARIANTS, get_variant, opponent
+from ..game import GameSession, PlayerInfo, SaveError, load_game
+from ..names import (
+    normalize_display_name, normalize_player_name, validate_player_name,
+)
 from ..network import NetworkEvent, NetworkNode
+from ..sides import (
+    normalize_side_option,
+    resolve_side_option,
+)
 from ..tutorial import LESSONS, TutorialProgress
 from .ai_service import AIService
 from .base import Modal, Scene
@@ -53,34 +60,44 @@ class App:
         *,
         settings: AppSettings | None = None,
         data_dir: Path | None = None,
-        size: tuple[int, int] = DEFAULT_WINDOW_SIZE,
+        size: tuple[int, int] | None = None,
         caption: str = "Шашки — классическая настольная игра",
         start_scene: str = "menu",
         enable_network: bool = True,
         network_options: dict[str, Any] | None = None,
         network_node: NetworkNode | None = None,
     ) -> None:
-        self.data_dir: Path = Path(data_dir) if data_dir is not None else default_data_dir()
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.settings_path = self.data_dir / "settings.json"
-        self.save_path = self.data_dir / "game.json"
-        self.position_path = self.data_dir / "position.json"
-        self.tutorial_progress_path = self.data_dir / "tutorial_progress.json"
+        self.data_dir: Path = Path(data_dir) if data_dir is not None else paths.default_data_dir()
+        self.settings_path = paths.settings_path(self.data_dir)
+        self.saves_dir = paths.saves_dir(self.data_dir)
+        self.autosave_path = paths.autosave_path(self.data_dir)
+        self.last_finished_path = paths.last_finished_path(self.data_dir)
+        self.save_path = self.autosave_path  # совместимый псевдоним для старого кода
+        self.position_path = paths.editor_position_path(self.data_dir)
+        self.profiles_dir = paths.profiles_dir(self.data_dir)
+        self.logs_dir = paths.logs_dir(self.data_dir)
+        self.tutorial_progress_path = paths.tutorial_progress_path(self.data_dir)
+        # Первый запуск: файла настроек ещё не было и его не задали явно.
+        self._is_first_run = settings is None and not self.settings_path.exists()
+        storage.ensure_storage(self.data_dir)
+        if settings is not None:
+            self.settings = settings.normalized()
+            try:
+                storage.save_settings(self.settings, self.settings_path)
+            except OSError:
+                logger.warning("Не удалось сохранить настройки при запуске", exc_info=True)
+        else:
+            self.settings = storage.load_settings(self.settings_path)
         self.tutorial_progress = TutorialProgress.load(self.tutorial_progress_path)
-
-        self.settings: AppSettings = (
-            settings.normalized() if settings is not None else AppSettings().load(self.settings_path)
-        )
-        try:
-            self.settings.save(self.settings_path)
-        except OSError:
-            logger.warning("Не удалось сохранить настройки при запуске", exc_info=True)
 
         pg.mixer.pre_init(44100, -16, 2, 512)
         pg.init()
+        chosen_size = size if size is not None else (
+            self.settings.ui.window_width, self.settings.ui.window_height
+        )
         self._windowed_size = (
-            max(MIN_WINDOW_WIDTH, int(size[0])),
-            max(MIN_WINDOW_HEIGHT, int(size[1])),
+            max(MIN_WINDOW_WIDTH, int(chosen_size[0])),
+            max(MIN_WINDOW_HEIGHT, int(chosen_size[1])),
         )
         self.fullscreen = False
         self.screen = pg.display.set_mode(self._windowed_size, pg.RESIZABLE)
@@ -90,11 +107,23 @@ class App:
         self.fonts = FontBook()
         self.renderer = BoardRenderer()
         asset_dir = Path(__file__).resolve().parents[1] / "assets" / "sounds"
-        self.sound = SoundManager(asset_dir, enabled=self.settings.sound)
+        self.sound = SoundManager(
+            asset_dir, enabled=self.settings.sound, volume=self.settings.sound_volume
+        )
         self.ai_service = AIService()
         self.network_node: NetworkNode | None = network_node
         if self.network_node is None and enable_network:
-            self.network_node = NetworkNode(**(network_options or {}))
+            if network_options is not None:
+                node_options = dict(network_options)
+            else:
+                net = self.settings.network
+                start, end = net.tcp_port_range
+                node_options = {
+                    "name": normalize_player_name(net.player_name),
+                    "discovery_port": net.discovery_port,
+                    "tcp_ports": tuple(range(start, end + 1)),
+                }
+            self.network_node = NetworkNode(**node_options)
         if self.network_node is not None:
             try:
                 self.network_node.start()
@@ -111,8 +140,16 @@ class App:
         self._toast_kind = "info"
         self._toast_until = 0.0
         self._closed = False
+        self._settings_dirty = False
+        self._settings_save_due = 0.0
+        self._last_autosave = time.monotonic()
+        self._resume_prompt_checked = False
 
-        if start_scene == "difficulty":
+        if self._is_first_run and start_scene == "menu":
+            from .welcome import WelcomeScene
+
+            self._set_scene(WelcomeScene())
+        elif start_scene == "difficulty":
             self._set_scene(
                 DifficultyScene(self.settings.ai_level, self.settings.variant)
             )
@@ -122,6 +159,8 @@ class App:
             )
         else:
             self._set_scene(MenuScene())
+        if not self._is_first_run:
+            self._maybe_prompt_resume()
         logger.info(
             "Приложение запущено: версия %s, окно %s, данные %s",
             __version__, self.screen.get_size(), self.data_dir,
@@ -195,34 +234,99 @@ class App:
 
     # ------------------------------------------------------------------ настройки
     def update_setting(self, key: str, value: Any) -> None:
-        """Изменить настройку, применить её и сохранить на диск."""
+        """Изменить настройку, применить её и запланировать сохранение."""
 
         allowed = {
             "variant", "theme", "ai_level", "flip_board", "show_hints",
             "animations", "sound", "show_coordinates", "timers",
-            "trainer",
+            "trainer", "player_name", "default_side", "sound_volume",
+            "auto_save_on_exit",
         }
         if key not in allowed:
             return
+        if key == "player_name":
+            try:
+                value = validate_player_name(value)
+            except ValueError:
+                value = normalize_player_name(value)
+        elif key == "default_side":
+            value = normalize_side_option(value)
         setattr(self.settings, key, value)
         self.settings = self.settings.normalized()
         if key == "sound":
             self.sound.set_enabled(self.settings.sound)
+        if key == "sound_volume":
+            self.sound.set_volume(self.settings.sound_volume)
+        if key == "player_name":
+            self._apply_player_name_to_network()
+        self._mark_settings_dirty()
+
+    def _mark_settings_dirty(self) -> None:
+        """Отложить запись settings.json (дебаунс около 0,5 с)."""
+
+        self._settings_dirty = True
+        self._settings_save_due = time.monotonic() + 0.5
+
+    def flush_settings(self) -> bool:
+        """Немедленно сохранить настройки, если есть несохранённые изменения."""
+
+        if not self._settings_dirty and self.settings_path.exists():
+            return True
         try:
-            self.settings.save(self.settings_path)
-        except OSError:
-            logger.warning("Не удалось сохранить настройки", exc_info=True)
+            storage.save_settings(self.settings, self.settings_path)
+        except OSError as exc:
+            logger.warning("Не удалось сохранить настройки: %s", exc)
             self.toast("Не удалось сохранить настройки на диск.", "error")
+            return False
+        self._settings_dirty = False
+        return True
+
+    def _apply_player_name_to_network(self) -> None:
+        """Имя из настроек сразу становится именем в обнаружении (если сеть есть)."""
+
+        self.settings.network.player_name = self.settings.player_name
+        node = getattr(self, "network_node", None)
+        if node is None:
+            return
+        node.name = self.settings.player_name
+        if getattr(node, "discovery", None) is not None:
+            node.discovery.name = self.settings.player_name
+
+    def update_network_settings(self, **values: Any) -> None:
+        """Изменить секцию network настроек (auto_accept, chat_enabled, имя)."""
+
+        network = self.settings.network
+        changed = False
+        if "player_name" in values:
+            try:
+                network.player_name = validate_player_name(values["player_name"])
+            except ValueError:
+                network.player_name = normalize_player_name(values["player_name"])
+            changed = True
+        if "auto_accept" in values:
+            network.auto_accept = bool(values["auto_accept"])
+            changed = True
+        if "chat_enabled" in values:
+            network.chat_enabled = bool(values["chat_enabled"])
+            changed = True
+        if changed:
+            self.settings = self.settings.normalized()
+            self._mark_settings_dirty()
 
     # ------------------------------------------------------------------ сцены и модальные окна
     def _set_scene(self, scene: Scene) -> None:
         if self.scene is not None:
+            old_scene = self.scene
+            if isinstance(old_scene, GameScene) and old_scene is not scene:
+                # Автосохранение при выходе из локальной партии.
+                self.autosave_current_game(scene=old_scene)
             self.scene.exit(self)
         self.ai_service.cancel()
         self.modal = None
         self.scene = scene
         self.mouse_pos = pg.mouse.get_pos() if pg.display.get_init() else (-1, -1)
         scene.enter(self)
+        self._last_autosave = time.monotonic()
 
     def open_modal(self, modal: Modal) -> None:
         """Открыть модальное окно поверх текущей сцены."""
@@ -288,7 +392,9 @@ class App:
         if node is None:
             return
         offline_busy = self._offline_busy()
-        node.auto_accept_allowed = not offline_busy
+        node.auto_accept_allowed = bool(
+            self.settings.network.auto_accept and not offline_busy
+        )
         network_game = isinstance(self.scene, NetworkGameScene) and self.scene.online
         node.set_has_game(bool(offline_busy or network_game))
 
@@ -493,6 +599,8 @@ class App:
         *,
         position: Position | None = None,
         human_color: Color = WHITE,
+        player_name: str | None = None,
+        ai_name: str | None = None,
     ) -> None:
         """Начать новую партию против ИИ."""
 
@@ -500,6 +608,18 @@ class App:
         get_level(chosen_level)
         chosen_variant = variant_key if variant_key in VARIANTS else self.settings.variant
         get_variant(chosen_variant)
+        if human_color not in (WHITE, BLACK):
+            raise ValueError(f"Неизвестный цвет игрока: {human_color!r}")
+        chosen_name = normalize_player_name(
+            player_name if player_name is not None else self.settings.player_name
+        )
+        chosen_ai_name = normalize_display_name(
+            ai_name or f"ИИ (Уровень {chosen_level})"
+        )
+        players = {
+            human_color: PlayerInfo(chosen_name, "human"),
+            opponent(human_color): PlayerInfo(chosen_ai_name, "ai", chosen_level),
+        }
         self.update_setting("ai_level", chosen_level)
         self.update_setting("variant", chosen_variant)
         session = GameSession(
@@ -508,7 +628,9 @@ class App:
             mode="ai",
             ai_level=chosen_level,
             human_color=human_color,
+            players=players,
         )
+        storage.clear_autosave(self.autosave_path)
         self._set_scene(GameScene(session))
         logger.info("Новая партия с ИИ: %s", session.summary())
 
@@ -517,19 +639,77 @@ class App:
         variant_key: str | None = None,
         *,
         position: Position | None = None,
+        human_color: Color = WHITE,
+        white_name: str | None = None,
+        black_name: str | None = None,
     ) -> None:
         """Начать новую локальную партию для двух игроков."""
 
         chosen_variant = variant_key if variant_key in VARIANTS else self.settings.variant
         get_variant(chosen_variant)
+        if human_color not in (WHITE, BLACK):
+            raise ValueError(f"Неизвестный цвет первого игрока: {human_color!r}")
+        if human_color == WHITE:
+            default_white, default_black = "Игрок 1", "Игрок 2"
+        else:
+            default_black, default_white = "Игрок 1", "Игрок 2"
+        players = {
+            WHITE: PlayerInfo(normalize_player_name(white_name or default_white), "human"),
+            BLACK: PlayerInfo(normalize_player_name(black_name or default_black), "human"),
+        }
         self.update_setting("variant", chosen_variant)
         session = GameSession(
             chosen_variant,
             initial_position=position,
             mode="pvp",
+            human_color=human_color,
+            players=players,
         )
+        storage.clear_autosave(self.autosave_path)
         self._set_scene(GameScene(session))
         logger.info("Новая партия вдвоём: %s", session.summary())
+
+    # ------------------------------------------------------------------ выбор стороны
+    def prepare_ai_game(
+        self, level: int | None = None, variant_key: str | None = None,
+        *, position=None,
+    ) -> None:
+        """Перейти к экрану выбора стороны перед партией с ИИ."""
+
+        chosen_level = self.settings.ai_level if level is None else int(level)
+        get_level(chosen_level)
+        chosen_variant = variant_key if variant_key in VARIANTS else self.settings.variant
+        get_variant(chosen_variant)
+        self.update_setting("ai_level", chosen_level)
+        self.update_setting("variant", chosen_variant)
+        from .side_choice import SideChoiceScene
+
+        self._set_scene(SideChoiceScene(
+            mode="ai", variant_key=chosen_variant, level=chosen_level,
+            default_side=self.settings.default_side,
+            position=position,
+        ))
+
+    def prepare_pvp(
+        self, variant_key: str | None = None, *, position=None,
+        first_name: str | None = None, second_name: str | None = None,
+    ) -> None:
+        """Перейти к экрану выбора стороны перед локальной партией."""
+
+        chosen_variant = variant_key if variant_key in VARIANTS else self.settings.variant
+        get_variant(chosen_variant)
+        from .side_choice import SideChoiceScene
+
+        self._set_scene(SideChoiceScene(
+            mode="pvp", variant_key=chosen_variant,
+            default_side=self.settings.default_side,
+            position=position, first_name=first_name, second_name=second_name,
+        ))
+
+    def resolve_side_choice(self, option: str) -> Color:
+        """Превратить выбор «белыми/чёрными/случайно» в фактический цвет."""
+
+        return resolve_side_option(normalize_side_option(option))
 
     def open_editor(
         self,
@@ -542,11 +722,101 @@ class App:
         chosen_variant = variant_key if variant_key in VARIANTS else self.settings.variant
         self._set_scene(EditorScene(board=board, turn=turn, variant_key=chosen_variant))
 
-    def load_saved_game(self, announce: bool = True) -> bool:
-        """Загрузить партию из файла сохранения и открыть игровой экран."""
+    # ------------------------------------------------------------------ сохранение, загрузка, автосохранение
+    def autosave_current_game(self, *, scene: Scene | None = None) -> "Path | None":
+        """Автосохранить текущую локальную партию (или итог в last_finished)."""
 
+        if not self.settings.auto_save_on_exit:
+            return None
+        target_scene = scene if scene is not None else self.scene
+        if not isinstance(target_scene, GameScene) or target_scene.session is None:
+            return None
+        session = target_scene.session
         try:
-            session = load_game(self.save_path)
+            if session.is_over:
+                path = storage.save_game(session, self.last_finished_path)
+                storage.clear_autosave(self.autosave_path)
+            else:
+                path = storage.autosave_game(session, self.autosave_path)
+            self._last_autosave = time.monotonic()
+            return path
+        except OSError as exc:
+            logger.warning("Не удалось автосохранить партию: %s", exc)
+            return None
+
+    def _maybe_prompt_resume(self) -> None:
+        if self._resume_prompt_checked or self._is_first_run:
+            return
+        self._resume_prompt_checked = True
+        if not self.settings.auto_save_on_exit or self.modal is not None:
+            return
+        session = storage.load_autosave(self.autosave_path)
+        if session is None or session.is_over:
+            return
+        from .file_dialogs import ResumeGameModal
+
+        self.open_modal(ResumeGameModal(self, session))
+
+    def resume_autosave(self, session: GameSession) -> None:
+        """Продолжить автосохранённую партию (вызывается из окна продолжения)."""
+
+        self._resume_prompt_checked = True
+        self._open_loaded_session(session, announce=False)
+
+    def start_new_after_resume(self) -> None:
+        """«Начать новую»: удалить автосохранение и вернуться к выбору игры."""
+
+        storage.clear_autosave(self.autosave_path)
+        self._resume_prompt_checked = True
+        self.show_menu()
+        self.toast("Автосохранение очищено. Выберите новую игру.", "info")
+
+    def delete_autosave(self) -> None:
+        """«Удалить»: очистить автосохранение."""
+
+        storage.clear_autosave(self.autosave_path)
+        self._resume_prompt_checked = True
+        self.toast("Автосохранение удалено.", "info")
+
+    def _open_loaded_session(
+        self, session: GameSession, *, analysis: bool = False, announce: bool = False
+    ) -> None:
+        if analysis:
+            from .analysis import AnalysisScene
+
+            self._set_scene(AnalysisScene(session))
+            if announce:
+                self.toast("Партия открыта в режиме анализа.", "success")
+            return
+        if session.network_game:
+            from .file_dialogs import SavedNetworkModal
+
+            self.open_modal(SavedNetworkModal(self, session))
+            return
+        self.update_setting("variant", session.variant.key)
+        self.update_setting("ai_level", session.ai_level)
+        self._set_scene(GameScene(session))
+        if announce:
+            self.toast("Сохранённая партия загружена.", "success")
+        logger.info("Партия загружена: %s", session.summary())
+
+    def load_saved_game(
+        self,
+        announce: bool = True,
+        *,
+        path: Path | None = None,
+        analysis: bool = False,
+    ) -> bool:
+        """Загрузить сохранённую партию из файла (или самую свежую)."""
+
+        if path is None:
+            games = storage.list_saved_games(self.data_dir)
+            if not games:
+                self.toast("Сохранённые партии не найдены.", "info")
+                return False
+            path = games[0].path
+        try:
+            session = load_game(path)
         except SaveError as exc:
             logger.warning("Не удалось загрузить партию: %s", exc)
             self.toast(str(exc), "error")
@@ -555,12 +825,108 @@ class App:
             logger.exception("Неожиданная ошибка загрузки партии")
             self.toast(f"Не удалось загрузить партию: {exc}", "error")
             return False
-        self.update_setting("variant", session.variant.key)
-        self.update_setting("ai_level", session.ai_level)
+        self._open_loaded_session(session, analysis=analysis, announce=announce)
+        return True
+
+    def open_load_dialog(self) -> None:
+        """Показать список сохранённых партий для продолжения или анализа."""
+
+        games = storage.list_saved_games(self.data_dir)
+        if not games:
+            self.toast("Сохранённые партии не найдены.", "info")
+            return
+        from .file_dialogs import LoadGameModal
+
+        self.open_modal(LoadGameModal(self, games))
+
+    def open_save_dialog(self) -> None:
+        """Открыть диалог ручного сохранения текущей партии."""
+
+        scene = self.scene
+        session = getattr(scene, "session", None)
+        if session is None or not isinstance(scene, (GameScene, NetworkGameScene)):
+            self.toast("Сохранять можно только активную партию.", "info")
+            return
+        if isinstance(scene, NetworkGameScene) and scene.phase == "finished":
+            self.toast("Партия уже завершена.", "info")
+            return
+        from .file_dialogs import SaveGameDialog
+
+        self.open_modal(SaveGameDialog(self))
+
+    def open_analysis_after_network(self, session: GameSession) -> None:
+        """Продолжить сохранённую сетевую партию в режиме анализа."""
+
+        from .analysis import AnalysisScene
+
+        self._set_scene(AnalysisScene(session))
+
+    def continue_saved_offline(self, session: GameSession) -> None:
+        """Продолжить сохранённую сетевую партию офлайн (обычная локальная партия)."""
+
+        session.network_game = False
         self._set_scene(GameScene(session))
-        if announce:
-            self.toast("Сохранённая партия загружена.", "success")
-        logger.info("Партия загружена: %s", session.summary())
+        self.toast("Сетевая партия продолжена офлайн.", "info")
+
+    def save_current_game(self, filename: str, folder: str = "saves") -> str | None:
+        """Сохранить текущую партию в выбранную папку. Вернуть текст ошибки или None."""
+
+        scene = self.scene
+        session = getattr(scene, "session", None)
+        if session is None or not isinstance(scene, (GameScene, NetworkGameScene)):
+            return "Нет активной партии для сохранения."
+        if isinstance(scene, NetworkGameScene):
+            session.network_game = True
+        name = str(filename or "").strip()
+        if not name:
+            return "Введите имя файла."
+        if "/" in name or "\\" in name or name in (".", ".."):
+            return "Имя файла не должно содержать путь или косые черты."
+        if not name.lower().endswith(".json"):
+            name += ".json"
+        folder_text = str(folder or "saves").strip().replace("\\", "/")
+        while folder_text.startswith("./"):
+            folder_text = folder_text[2:]
+        if not folder_text:
+            folder_text = "saves"
+        folder_path = Path(folder_text)
+        if folder_path.is_absolute() or ".." in folder_path.parts:
+            return "Папка должна быть относительным путём внутри папки данных (например, saves)."
+        target = self.data_dir / folder_path / name
+        try:
+            storage.save_game(session, target)
+            removed = storage.prune_saved_games(
+                self.data_dir, limit=storage.MAX_SAVED_GAMES, keep=target
+            )
+        except OSError as exc:
+            logger.warning("Не удалось сохранить партию: %s", exc)
+            return f"Не удалось сохранить партию: {exc}"
+        display = target.relative_to(self.data_dir).as_posix()
+        message = f"Партия сохранена: {display}"
+        if removed:
+            message += f" Удалены старые сохранения: {len(removed)}."
+        self.toast(message, "success", duration=4.2)
+        logger.info("Партия сохранена вручную: %s", display)
+        return None
+
+    # ------------------------------------------------------------------ первый запуск
+    def finish_welcome(self, name: str | None, *, skipped: bool = False) -> bool:
+        """Завершить приветственный экран и перейти в меню."""
+
+        if not skipped:
+            try:
+                chosen = validate_player_name(name)
+            except ValueError as exc:
+                self.toast(str(exc), "error")
+                return False
+            self.update_setting("player_name", chosen)
+        else:
+            self._apply_player_name_to_network()
+            self._mark_settings_dirty()
+        self.flush_settings()
+        self._is_first_run = False
+        self._set_scene(MenuScene())
+        self._maybe_prompt_resume()
         return True
 
     # ------------------------------------------------------------------ события
@@ -580,6 +946,8 @@ class App:
             self._windowed_size = target
             if target != self.screen.get_size():
                 self.screen = pg.display.set_mode(target, pg.RESIZABLE)
+            self.settings.ui.window_width, self.settings.ui.window_height = target
+            self._mark_settings_dirty()
             return
         if event.type in (pg.MOUSEMOTION, pg.MOUSEBUTTONDOWN, pg.MOUSEBUTTONUP):
             self.mouse_pos = event.pos
@@ -612,6 +980,8 @@ class App:
             self.screen = pg.display.set_mode((0, 0), pg.FULLSCREEN)
         else:
             self.screen = pg.display.set_mode(self._windowed_size, pg.RESIZABLE)
+        self.settings.ui.fullscreen = bool(self.fullscreen)
+        self._mark_settings_dirty()
 
     # ------------------------------------------------------------------ кадр
     def update(self, dt: float) -> None:
@@ -619,6 +989,16 @@ class App:
 
         dt = max(0.0, min(0.05, float(dt)))
         self.frame_time += dt
+        now = time.monotonic()
+        if self._settings_dirty and now >= self._settings_save_due:
+            self.flush_settings()
+        if (
+            self.settings.auto_save_on_exit
+            and isinstance(self.scene, GameScene)
+            and not self.scene.session.is_over
+            and now - self._last_autosave >= 30.0
+        ):
+            self.autosave_current_game()
         # Сеть продолжает работать и во время модальных окон (авто-принятие,
         # приглашения, подтверждения ходов, чат), но сцены/ИИ стоят на паузе.
         if self.network_node is not None:
@@ -668,6 +1048,11 @@ class App:
             return
         self._closed = True
         self.running = False
+        try:
+            self.autosave_current_game()
+        except Exception:  # pragma: no cover
+            logger.debug("Ошибка автосохранения при выходе", exc_info=True)
+        self.flush_settings()
         try:
             self.ai_service.shutdown()
         except Exception:  # pragma: no cover

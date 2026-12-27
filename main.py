@@ -20,12 +20,13 @@ os.environ.setdefault("SDL_VIDEO_CENTERED", "1")
 
 from checkers import __version__
 from checkers.config import default_data_dir
+from checkers import paths, storage
 
 
 def configure_logging(data_dir: Path, *, debug: bool = False) -> None:
     """Настроить логирование приложения в файл и консоль."""
 
-    data_dir.mkdir(parents=True, exist_ok=True)
+    storage.ensure_storage(data_dir)
     logger = logging.getLogger("checkers")
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
     logger.propagate = False
@@ -40,7 +41,7 @@ def configure_logging(data_dir: Path, *, debug: bool = False) -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     file_handler = RotatingFileHandler(
-        data_dir / "checkers.log",
+        paths.logs_path(data_dir),
         maxBytes=768 * 1024,
         backupCount=2,
         encoding="utf-8",
@@ -59,7 +60,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="shashki",
-        description="Шашки: русские, бразильские и английские. Pygame-интерфейс, ИИ 1–10, редактор поля.",
+        description=(
+            "Шашки: русские, строгие, бразильские, английские и поддавки. "
+            "Pygame-интерфейс, ИИ 1–10, обучение, сеть и редактор поля."
+        ),
     )
     parser.add_argument(
         "--version", action="version", version=f"Шашки {__version__}"
@@ -68,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--data-dir",
         type=Path,
         default=None,
-        help="Папка для сохранений, настроек и лога (по умолчанию saved/ рядом с проектом).",
+        help="Папка данных (по умолчанию рядом с игрой или в системной папке).",
     )
     parser.add_argument(
         "--debug", action="store_true", help="Подробное логирование и вывод в консоль."
@@ -82,6 +86,15 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     data_dir = Path(args.data_dir).expanduser() if args.data_dir else default_data_dir()
     configure_logging(data_dir, debug=args.debug)
+    if (
+        args.data_dir is None
+        and not os.environ.get("SHASHKI_DATA_DIR")
+        and data_dir.resolve() != paths.application_dir().resolve()
+    ):
+        logging.getLogger("checkers").warning(
+            "Папка рядом с игрой недоступна для записи; данные сохраняются в %s",
+            data_dir,
+        )
     try:
         from checkers.ui.app import App
     except ImportError as exc:

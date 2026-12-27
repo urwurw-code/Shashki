@@ -17,31 +17,35 @@ from checkers.tutorial import (
 
 
 def test_course_contains_ten_valid_lessons():
-    assert len(LESSONS) == 10
+    assert len(LESSONS) == 13
     assert validate_lessons() == []
     expected_ids = [
         "board_notation", "simple_checkers", "capture_mandatory",
         "multi_capture_max", "turkish_strike", "promotion_king",
         "opening_traps", "tactics", "endgame", "real_game_analysis",
+        "podavki_goal", "podavki_capture", "podavki_traps",
     ]
     assert [lesson["id"] for lesson in LESSONS] == expected_ids
     assert set(LESSON_BY_ID) == set(expected_ids)
-    assert len(set(LESSON_BY_ID)) == 10
+    assert len(set(LESSON_BY_ID)) == 13
 
     titles = " ".join(lesson["title"].lower() for lesson in LESSONS)
     for keyword in ("нотация", "простые", "взятие", "множественное", "турецкого",
-                    "дамку", "ловушки", "тактические", "эндшпиль", "партии"):
+                    "дамку", "ловушки", "тактические", "эндшпиль", "партии",
+                    "поддавки"):
         assert keyword in titles
 
     assert LESSON_BY_ID["multi_capture_max"]["variant"] == "russian_strict"
     assert LESSON_BY_ID["real_game_analysis"]["steps"][-1]["expected_move"] == "b2-a3"
     assert len(LESSON_BY_ID["real_game_analysis"]["steps"]) == 18
     assert "Виндерман" in LESSON_BY_ID["real_game_analysis"]["subtitle"]
+    for lesson_id in ("podavki_goal", "podavki_capture", "podavki_traps"):
+        assert LESSON_BY_ID[lesson_id]["variant"] == "podavki"
 
     for lesson in LESSONS:
         get_variant(lesson["variant"])
         assert lesson["intro"]
-        assert len(lesson["steps"]) >= 2
+        assert len(lesson["steps"]) >= 1
         for step in lesson["steps"]:
             # Обязательный формат шага из задания.
             for key in ("fen", "expected_move", "comment", "hint"):
@@ -99,7 +103,7 @@ def test_solving_every_lesson_with_expected_moves():
             session.finish_turn()
         assert session.legal_moves() == []
         assert session.expected_move() is None
-    assert solved == 10
+    assert solved == 13
     assert total_steps == sum(len(lesson["steps"]) for lesson in LESSONS)
 
 
@@ -179,7 +183,7 @@ def test_hint_and_error_text_formatting():
 
 def test_tutorial_progress_json_roundtrip(tmp_path):
     progress = TutorialProgress()
-    assert progress.completed_count == 0 and progress.total == 10
+    assert progress.completed_count == 0 and progress.total == 13
     assert progress.mark_completed("board_notation") is True
     assert progress.mark_completed("board_notation") is False
     assert progress.mark_completed("unknown_lesson") is False

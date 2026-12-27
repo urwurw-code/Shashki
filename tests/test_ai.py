@@ -132,9 +132,16 @@ def test_opening_book_returns_legal_moves(variant):
     assert reply.notation() in notations
 
     ai = AIPlayer(variant, rng=random.Random(2))
-    book_move = ai.choose_move(position, 10)
-    assert ai.last_stats.book_used is True
-    assert book_move.notation() in notations
+    if variant.is_podavki:
+        # В поддавках дебютная книга отключена: обычные дебютные планы там
+        # не соответствуют обратной цели, ИИ должен считать с инвертированной оценкой.
+        move = ai.choose_move(position, 10, time_limit=0.05)
+        assert ai.last_stats.book_used is False
+        assert move in engine.legal_moves(position)
+    else:
+        book_move = ai.choose_move(position, 10)
+        assert ai.last_stats.book_used is True
+        assert book_move.notation() in notations
 
 
 def test_opening_lines_are_legal_in_all_variants():

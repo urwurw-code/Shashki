@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Sequence
 
 import pygame as pg
 
-from .modals import RulesModal, SettingsModal
+from .modals import RulesModal
+from .settings_modal import SettingsModal
 from .widgets import draw_brand, draw_button
 
 if TYPE_CHECKING:  # pragma: no cover

@@ -498,7 +498,13 @@ class RuleEngine:
         cells[landing_idx] = promoted_piece
 
         new_board = Board(tuple(cells))
-        quiet = 0 if (move.is_capture or not moving.king) else position.quiet_plies + 1
+        if move.is_capture:
+            quiet = 0
+        elif self.variant.quiet_draw_plies:
+            # В поддавках лимит считается по любым тихим полуходам без взятия.
+            quiet = position.quiet_plies + 1
+        else:
+            quiet = 0 if not moving.king else position.quiet_plies + 1
         return Position(new_board, opponent(position.turn), quiet)
 
     def find_legal(self, position: Position, move: Move) -> Move | None:
@@ -522,10 +528,18 @@ class RuleEngine:
         """
 
         if not self.legal_moves(position):
-            return Outcome(winner=opponent(position.turn), reason="no_moves")
+            winner = position.turn if self.variant.win_without_moves else opponent(position.turn)
+            return Outcome(winner=winner, reason="no_moves")
         if repetitions >= 3:
             return Outcome(winner=None, reason="repetition")
         if (
+            self.variant.quiet_draw_plies
+            and position.quiet_plies >= self.variant.quiet_draw_plies
+        ):
+            return Outcome(winner=None, reason="quiet_limit")
+        if (
+            self.variant.king_only_draw_plies
+            and
             position.quiet_plies >= self.variant.king_only_draw_plies
             and position.board.men_count(WHITE) == 0
             and position.board.men_count(BLACK) == 0

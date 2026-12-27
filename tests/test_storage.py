@@ -1,12 +1,14 @@
-"""Тесты JSON-сохранений, позиций редактора и настроек."""
+"""Тесты JSON-сохранений, настроек, путей данных, автосохранения и очистки."""
 
 from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
+from checkers import paths, storage
 from checkers.config import AppSettings, default_data_dir
 from checkers.engine import BLACK, WHITE
 from checkers.game import (
@@ -36,17 +38,31 @@ def test_game_save_load_roundtrip(tmp_path):
     path = tmp_path / "game.json"
     save_game(session, path)
     raw = json.loads(path.read_text(encoding="utf-8"))
-    assert raw["format"] == "shashki-save"
-    assert raw["version"] == 1
-    assert raw["variant"] == "brazilian"
-    assert len(raw["moves"]) == 4
-    assert len(raw["clock_snapshots"]) == 4
+    assert raw["format_version"] == 1
+    assert isinstance(raw["saved_at"], str)
+    game = raw["game"]
+    assert game["ruleset"] == "brazilian"
+    assert game["mode"] == "ai"
+    assert game["ai_level"] == 6
+    assert game["players"]["white"]["type"] == "human"
+    assert game["players"]["black"]["type"] == "ai"
+    assert game["players"]["black"]["level"] == 6
+    assert "ИИ" in game["players"]["black"]["name"] and "(Уровень 6)" in game["players"]["black"]["name"]
+    assert len(game["move_history"]) == 4
+    assert game["undo_stack_size"] == 4
+    assert len(game["clock_snapshots"]) == 4
+    first_move = game["move_history"][0]
+    assert set(("from", "to", "captures", "ts")) <= set(first_move)
+    assert len(first_move["from"]) == 2 and len(first_move["to"]) == 2
+    assert isinstance(first_move["captures"], list)
 
     loaded = load_game(path)
     assert loaded.variant.key == "brazilian"
     assert loaded.mode == "ai"
     assert loaded.ai_level == 6
     assert loaded.human_color == WHITE
+    assert loaded.players[BLACK].kind == "ai"
+    assert loaded.players[BLACK].level == 6
     assert loaded.initial_position == session.initial_position
     assert loaded.position == session.position
     assert loaded.clocks == pytest.approx(session.clocks)
@@ -83,7 +99,6 @@ def test_save_load_pvp_and_resigned_state(tmp_path):
     assert loaded.mode == "pvp"
     assert loaded.variant.key == "english"
     assert loaded.manual_outcome is not None
-    # После двух ходов ход белых; сдаются белые — побеждают чёрные.
     assert loaded.manual_outcome.winner == BLACK
     assert loaded.manual_outcome.reason == "resign"
     assert loaded.is_resigned
@@ -140,6 +155,11 @@ def test_missing_and_malformed_saves_raise_clear_error(tmp_path):
     with pytest.raises(SaveError):
         load_game(wrong_format)
 
+    wrong_version = tmp_path / "future.json"
+    wrong_version.write_text('{"format_version": 99, "game": {}}', encoding="utf-8")
+    with pytest.raises(SaveError, match="версия"):
+        load_game(wrong_version)
+
     wrong_structure = tmp_path / "list.json"
     wrong_structure.write_text("[]", encoding="utf-8")
     with pytest.raises(SaveError):
@@ -153,8 +173,7 @@ def test_tampered_move_is_rejected(tmp_path):
     save_game(session, path)
     data = json.loads(path.read_text(encoding="utf-8"))
     # Меняем путь первого хода на невозможный.
-    data["moves"][0]["path"] = [[0, 0]]
-    data["clock_snapshots"] = [[0.0, 0.0]]
+    data["game"]["move_history"][0]["path"] = ["a1"]
     bad = tmp_path / "tampered.json"
     bad.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(SaveError, match="не соответствует правилам"):
@@ -162,11 +181,38 @@ def test_tampered_move_is_rejected(tmp_path):
 
     # Неизвестный вариант.
     data2 = json.loads(path.read_text(encoding="utf-8"))
-    data2["variant"] = "martian"
+    data2["game"]["ruleset"] = "martian"
     bad2 = tmp_path / "bad_variant.json"
     bad2.write_text(json.dumps(data2, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(SaveError):
         load_game(bad2)
+
+    # Несовпадение current_position с историей.
+    data3 = json.loads(path.read_text(encoding="utf-8"))
+    data3["game"]["current_position"] = position_to_other_fen()
+    bad3 = tmp_path / "bad_position.json"
+    bad3.write_text(json.dumps(data3, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(SaveError):
+        load_game(bad3)
+
+
+def position_to_other_fen() -> str:
+    from checkers.engine import RuleEngine, RUSSIAN, position_to_fen
+
+    return position_to_fen(RuleEngine(RUSSIAN).initial_position())
+
+
+def test_load_ignores_extra_metadata(tmp_path):
+    session = GameSession("russian", mode="pvp")
+    session.apply_move(session.legal_moves()[0])
+    path = tmp_path / "game.json"
+    save_game(session, path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["future_field"] = {"hello": "world"}
+    data["game"]["future_field"] = 123
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    loaded = load_game(path)
+    assert loaded.position == session.position
 
 
 def test_editor_position_roundtrip_and_errors(tmp_path):
@@ -188,7 +234,7 @@ def test_editor_position_roundtrip_and_errors(tmp_path):
         load_editor_position(bad)
 
 
-def test_app_settings_roundtrip_and_tolerance(tmp_path):
+def test_new_settings_schema_roundtrip_and_aliases(tmp_path):
     settings = AppSettings(
         variant="english",
         theme="light",
@@ -199,35 +245,158 @@ def test_app_settings_roundtrip_and_tolerance(tmp_path):
         sound=False,
         show_coordinates=False,
         timers=False,
+        trainer=False,
+        player_name="  Алиса   Ивановна  ",
+        default_side="black",
+        sound_volume=0.35,
+        auto_save_on_exit=False,
     )
     path = tmp_path / "settings.json"
     settings.save(path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["version"] == 1
+    assert raw["player_name"] == "Алиса Ивановна"
+    assert raw["default_ruleset"] == "english"
+    assert raw["last_ai_level"] == 9
+    assert raw["sound_enabled"] is False
+    assert raw["sound_volume"] == 0.35
+    assert raw["default_side"] == "black"
+    assert raw["auto_save_on_exit"] is False
+    assert raw["network"]["discovery_port"] == 54321
+    assert raw["network"]["tcp_port_range"] == [54322, 54330]
+    assert raw["network"]["auto_accept"] is True
+    assert raw["network"]["chat_enabled"] is True
+    assert raw["ui"]["window_width"] == 1024
+    assert raw["ui"]["window_height"] == 768
+    assert raw["ui"]["fullscreen"] is False
+    assert "variant" not in raw
+
     loaded = AppSettings().load(path)
-    assert loaded == settings
+    assert loaded == settings.normalized()
+    assert loaded.default_ruleset == "english"
+    assert loaded.last_ai_level == 9
+    assert loaded.sound_enabled is False
+    assert loaded.player_name == "Алиса Ивановна"
 
-    # Повреждённые и частичные данные не должны ронять приложение.
+
+def test_corrupted_settings_backup_and_validation(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
     path.write_text("{broken", encoding="utf-8")
-    assert AppSettings().load(path) == AppSettings()
-    path.write_text("[]", encoding="utf-8")
-    assert AppSettings().load(path) == AppSettings()
+    loaded = storage.load_settings(path)
+    assert loaded == AppSettings().normalized()
+    backup = tmp_path / "settings.json.bak"
+    assert backup.read_text(encoding="utf-8") == "{broken"
+    assert loaded.variant == "russian"
 
-    partial = AppSettings.from_dict(
-        {"variant": "unknown", "theme": "neon", "ai_level": 99, "sound": "false"}
-    )
-    assert partial.variant == "russian"
+    path.write_text("[]", encoding="utf-8")
+    assert AppSettings().load(path) == AppSettings().normalized()
+
+    partial = AppSettings.from_dict({
+        "default_ruleset": "podavki", "theme": "neon", "last_ai_level": 99,
+        "sound_enabled": "false", "sound_volume": 5, "default_side": "x",
+        "player_name": "<>&\"'", "unknown_field": 1,
+        "network": {"discovery_port": -1, "tcp_port_range": [1, 0], "chat_enabled": "no"},
+        "ui": {"window_width": 100, "window_height": 5000, "fullscreen": "maybe"},
+    })
+    assert partial.variant == "podavki"
     assert partial.theme == "dark"
     assert partial.ai_level == 4
     assert partial.sound is False
-    assert partial.show_hints is True
-    # Неизвестные ключи игнорируются.
-    assert AppSettings.from_dict({"unknown": 1}).to_dict()["variant"] == "russian"
+    assert partial.sound_volume == 1.0
+    assert partial.default_side == "white"
+    assert partial.player_name == "Игрок"
+    assert partial.network.discovery_port == 54321
+    assert partial.network.tcp_port_range == [54322, 54330]
+    assert partial.network.chat_enabled is False
+    assert partial.ui.window_width == 1024
+    assert partial.ui.window_height == 768
+    assert partial.ui.fullscreen is False
+
+    # Старый формат v1/v2 тоже читается (variant/ai_level/sound).
+    old = AppSettings.from_dict({
+        "variant": "english", "theme": "light", "ai_level": 8,
+        "sound": False, "animations": False, "timers": False,
+    })
+    assert old.variant == "english" and old.ai_level == 8
+    assert old.sound is False and old.animations is False and old.timers is False
 
 
-def test_default_data_dir_can_be_overridden(monkeypatch, tmp_path):
-    monkeypatch.setenv("SHASHKI_DATA_DIR", str(tmp_path / "custom"))
-    assert default_data_dir() == tmp_path / "custom"
+def test_settings_atomic_write_and_debounce(tmp_path):
+    settings = AppSettings(theme="light")
+    path = tmp_path / "settings.json"
+    storage.save_settings(settings, path)
+    assert path.exists()
+    assert not (tmp_path / "settings.json.tmp").exists()
+    assert json.loads(path.read_text(encoding="utf-8"))["theme"] == "light"
+    # Отдельный вызов load_settings совместим с путём по умолчанию.
+    assert storage.load_settings(path).theme == "light"
+
+
+def test_autosave_roundtrip_and_clear(tmp_path):
+    session = GameSession("russian", mode="pvp")
+    session.apply_move(session.legal_moves()[0])
+    path = tmp_path / "saves" / "autosave.json"
+    assert storage.autosave_game(session, path) == path
+    loaded = storage.load_autosave(path)
+    assert loaded is not None and loaded.position == session.position
+    assert loaded.players == session.players
+    storage.clear_autosave(path)
+    assert not path.exists()
+    assert storage.load_autosave(path) is None
+    path.write_text("not-json", encoding="utf-8")
+    assert storage.load_autosave(path) is None
+
+
+def test_manual_save_listing_and_pruning(tmp_path):
+    data_dir = tmp_path / "data"
+    paths.ensure_data_layout(data_dir)
+    for index in range(4):
+        session = GameSession("russian", mode="pvp")
+        session.apply_move(session.legal_moves()[0])
+        storage.save_game(session, paths.saves_dir(data_dir) / f"party_{index}.json")
+    games = storage.list_saved_games(data_dir)
+    assert len(games) == 4
+    assert all(info.filename.startswith("party_") for info in games)
+    assert games[0].white_name == "Игрок 1"
+    removed = storage.prune_saved_games(data_dir, limit=2)
+    assert len(removed) == 2
+    assert len(storage.list_saved_games(data_dir)) == 2
+    # Служебные файлы не считаются ручными сохранениями.
+    (paths.saves_dir(data_dir) / "autosave.json").write_text("{}", encoding="utf-8")
+    (paths.saves_dir(data_dir) / "position.json").write_text("{}", encoding="utf-8")
+    assert len(storage.list_saved_games(data_dir)) == 2
+
+
+def test_ensure_storage_creates_layout_and_defaults(tmp_path):
+    root = tmp_path / "data"
+    assert storage.ensure_storage(root) == root
+    for directory in (paths.saves_dir(root), paths.profiles_dir(root), paths.logs_dir(root)):
+        assert directory.is_dir()
+    assert paths.settings_path(root).is_file()
+    assert paths.tutorial_progress_path(root).is_file()
+    progress = json.loads(paths.tutorial_progress_path(root).read_text(encoding="utf-8"))
+    assert progress["completed"] == []
+
+
+def test_default_data_dir_resolution(monkeypatch, tmp_path):
+    custom = tmp_path / "custom"
+    monkeypatch.setenv("SHASHKI_DATA_DIR", str(custom))
+    assert default_data_dir() == custom
     monkeypatch.delenv("SHASHKI_DATA_DIR")
-    assert default_data_dir().name == "saved"
+    app_dir = tmp_path / "app"
+    monkeypatch.setattr(paths, "application_dir", lambda: app_dir)
+    assert default_data_dir() == app_dir
+    # Если папка приложения недоступна для записи — системный fallback.
+    blocked = tmp_path / "blocked-file"
+    blocked.write_text("x", encoding="utf-8")
+    fallback = tmp_path / "fallback"
+    monkeypatch.setattr(paths, "application_dir", lambda: blocked)
+    monkeypatch.setattr(paths, "fallback_data_dir", lambda: fallback)
+    assert default_data_dir() == fallback
+    assert fallback.is_dir()
+
+    monkeypatch.setenv("SHASHKI_DATA_DIR", str(custom))
+    assert default_data_dir() == custom
 
 
 def test_frozen_executable_keeps_data_next_to_exe(monkeypatch, tmp_path):
@@ -235,21 +404,7 @@ def test_frozen_executable_keeps_data_next_to_exe(monkeypatch, tmp_path):
     fake_exe = tmp_path / "Shashki.exe"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(fake_exe))
-    assert default_data_dir() == tmp_path / "saved"
-
-    # Явное переопределение важнее расположения EXE.
+    assert default_data_dir() == tmp_path
     custom = tmp_path / "portable-data"
     monkeypatch.setenv("SHASHKI_DATA_DIR", str(custom))
     assert default_data_dir() == custom
-
-
-def test_load_ignores_extra_metadata(tmp_path):
-    session = GameSession("russian", mode="pvp")
-    session.apply_move(session.legal_moves()[0])
-    path = tmp_path / "game.json"
-    save_game(session, path)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["future_field"] = {"hello": "world"}
-    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    loaded = load_game(path)
-    assert loaded.position == session.position

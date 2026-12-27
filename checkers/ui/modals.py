@@ -131,6 +131,7 @@ class RulesModal(Modal):
         ("russian_strict", "Строгие"),
         ("brazilian", "Бразильские"),
         ("english", "Английские"),
+        ("podavki", "Поддавки"),
     )
     OVERVIEW_INTRO = (
         "Цель — лишить соперника возможности ходить. Шашки перемещаются по "
@@ -143,7 +144,8 @@ class RulesModal(Modal):
         "Горячие клавиши: U — отменить ход, H — подсказка ИИ, F — повернуть доску, N — новая партия, Esc — закрыть окно или вернуться назад.",
         "Доска управляется с клавиатуры: стрелки перемещают курсор, Enter или пробел выбирают шашку и поле.",
         "Ничья засчитывается при троекратном повторении позиции или после лимита тихих ходов дамками (30, 50 и 80 полуходов для русских, бразильских и английских шашек).",
-        "Партия сохраняется в JSON-файл и доступна для продолжения из главного меню.",
+        "В «Поддавках» цель обратная: побеждает тот, кто первым останется без шашек или без ходов. Взятие тоже обязательно и по правилу большинства; после 15 ходов каждой стороны без взятий — ничья.",
+        "Партия автоматически сохраняется для продолжения; сохранить её вручную или загрузить можно из меню партии и главного меню.",
         "«Тренер» после вашего хода показывает оценку: «Отлично», «Хорошо», «Неточно», «Ошибка» или «Зевок». Его можно отключить в настройках.",
     )
 
@@ -164,7 +166,7 @@ class RulesModal(Modal):
             family="display", size=29, color=palette.text, bold=True,
         )
         book.text(
-            surface, "Четыре варианта шашек — классика, строгие правила, бразильские и английские.",
+            surface, "Пять вариантов: русские, строгие, бразильские, английские и поддавки.",
             (x, y + 39), family="body", size=13, color=palette.text_muted,
         )
 
@@ -275,7 +277,7 @@ class RulesModal(Modal):
 
 
 # ---------------------------------------------------------------------- настройки
-class SettingsModal(Modal):
+class _LegacySettingsModal(Modal):
     """Настройки темы, правил, отображения и звука."""
 
     TOGGLES: tuple[tuple[str, str], ...] = (
@@ -646,6 +648,99 @@ class ResultModal(Modal):
 
 
 # ---------------------------------------------------------------------- подсказка ИИ
+class GameMenuModal(Modal):
+    """Меню партии на паузе: продолжить, сменить сторону, сохранить, настройки."""
+
+    def draw(self, surface: pg.Surface, app: "App") -> None:
+        palette, book = app.palette, app.fonts
+        card = _present_modal(self, surface, app, 580, 500)
+        x = card.x + 30
+        iw = card.width - 60
+        y = card.y + 26
+        book.text(
+            surface, "ПАРТИЯ НА ПАУЗЕ", (x, y),
+            family="body", size=10, color=palette.accent, bold=True,
+        )
+        y += 22
+        book.text(
+            surface, "Меню партии", (x, y),
+            family="display", size=29, color=palette.text, bold=True,
+        )
+        scene = app.scene
+        session = getattr(scene, "session", None)
+        if session is not None:
+            y += 40
+            players = getattr(session, "players", None)
+            if players:
+                info = (
+                    f"{session.variant.name} · белые: {players['white'].name}"
+                    f" · чёрные: {players['black'].name}"
+                )
+            else:
+                info = session.variant.name
+            book.text(
+                surface, info, (x, y), family="body", size=12,
+                color=palette.text_muted, max_width=iw,
+            )
+        y += 34
+        can_switch = bool(getattr(scene, "can_switch_sides", False))
+        hint = str(getattr(scene, "side_switch_hint", "") or "")
+        button_h = 42
+        gap = 8
+        items = [
+            ("pause.resume", "Продолжить", "play", "primary", True),
+            ("pause.side", "Сменить сторону", "users", "secondary", can_switch),
+            ("pause.save", "Сохранить партию", "save", "secondary", True),
+            ("pause.settings", "Настройки", "gear", "secondary", True),
+            ("pause.menu", "В главное меню", "home", "secondary", True),
+        ]
+        for action, label, icon, style, enabled in items:
+            rect = pg.Rect(x, y, iw, button_h)
+            draw_button(
+                surface, book, palette, rect, label, icon=icon, style=style,
+                enabled=enabled, hovered=enabled and rect.collidepoint(app.mouse_pos),
+                font_size=14, icon_size=17,
+            )
+            if enabled:
+                self.register_hit(action, rect)
+            if action == "pause.side" and not enabled and hint:
+                book.text(
+                    surface, hint, (x + 4, rect.bottom + 2),
+                    family="body", size=10, color=palette.text_faint, max_width=iw - 8,
+                )
+                y += 14
+            y += button_h + gap
+
+    def on_action(self, action: str, app: "App") -> None:
+        scene = app.scene
+        if action == "pause.resume":
+            self.close(app)
+        elif action == "pause.side":
+            if bool(getattr(scene, "can_switch_sides", False)) and hasattr(scene, "switch_sides"):
+                self.close(app)
+                scene.switch_sides(app)
+        elif action == "pause.save":
+            self.close(app)
+            app.open_save_dialog()
+        elif action == "pause.settings":
+            self.close(app)
+            from .settings_modal import SettingsModal
+
+            app.open_modal(SettingsModal())
+        elif action == "pause.menu":
+            self.close(app)
+            if scene is not None:
+                if hasattr(scene, "_request_menu"):
+                    scene._request_menu(app)
+                elif hasattr(scene, "on_action"):
+                    scene.on_action("back", app)
+        elif action == "close":
+            self.close(app)
+
+    def on_enter(self, app: "App") -> None:
+        self.close(app)
+
+
 class HintModal(Modal):
     """Окно с рекомендованным ходом и объяснением ИИ."""
 
@@ -712,3 +807,13 @@ def format_duration_short(seconds: float) -> str:
     """Короткая длительность для подсказок интерфейса."""
 
     return format_time(seconds)
+
+
+def __getattr__(name: str):
+    """Ленивый реэкспорт обновлённого SettingsModal (см. settings_modal.py)."""
+
+    if name == "SettingsModal":
+        from .settings_modal import SettingsModal
+
+        return SettingsModal
+    raise AttributeError(name)

@@ -230,9 +230,11 @@ class EditorScene(Scene):
             return
         position = Position(self.board, self.turn, 0)
         if ai:
-            app.start_ai_game(app.settings.ai_level, self.variant_key, position=position)
+            app.prepare_ai_game(
+                app.settings.ai_level, self.variant_key, position=position
+            )
         else:
-            app.start_pvp(self.variant_key, position=position)
+            app.prepare_pvp(self.variant_key, position=position)
 
     def _save_position(self, app: "App") -> None:
         try:
@@ -438,7 +440,7 @@ class EditorScene(Scene):
         )
         py += 16
         var_gap = 5
-        var_cols = 2
+        var_cols = 3
         var_w = (iw - var_gap * (var_cols - 1)) // var_cols
         var_h = 31 if small else 34
         for index, variant in enumerate(VARIANT_LIST):

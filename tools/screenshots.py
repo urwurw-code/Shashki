@@ -27,6 +27,7 @@ from checkers.ai import explain_move
 from checkers.config import AppSettings
 from checkers.engine import (
     BLACK,
+    PODAVKI,
     RUSSIAN,
     WHITE,
     Board,
@@ -34,11 +35,12 @@ from checkers.engine import (
     RuleEngine,
     parse_square,
 )
-from checkers.game import GameSession
+from checkers.game import GameSession, PlayerInfo
 from checkers.network import NetworkNode
 from checkers.ui.app import App
 from checkers.ui.game_screen import GameScene
 from checkers.ui.modals import HintModal
+from checkers.ui.settings_modal import SettingsModal
 
 OUT = ROOT / "docs" / "screenshots"
 
@@ -66,6 +68,21 @@ def _demo_game_session() -> GameSession:
         session.apply_move(move)
     session.clocks[WHITE] = 74.0
     session.clocks[BLACK] = 68.0
+    return session
+
+
+def _demo_podavki_session() -> GameSession:
+    """Партия в поддавки с именами игроков для иллюстрации."""
+
+    session = GameSession(
+        PODAVKI, mode="pvp",
+        players={
+            WHITE: PlayerInfo("Аня", "human"),
+            BLACK: PlayerInfo("Боря", "human"),
+        },
+        human_color=WHITE,
+    )
+    session.apply_move(session.legal_moves()[0])
     return session
 
 
@@ -120,10 +137,23 @@ def _network_screenshots(data_dir: Path) -> None:
         app.mouse_pos = (-1, -1)
         _save(app, "network_dark.png")
 
+        setup_scene = app._make_network_game_scene({
+            "session_id": 0, "peer_name": "PC-Bob",
+            "address": "192.168.1.42",
+            "rules": ("russian", "russian_strict", "brazilian", "english", "podavki"),
+            "initiator": True,
+        })
+        setup_scene.phase = "setup"
+        setup_scene.chosen_variant = "podavki"
+        setup_scene.chosen_color = "random"
+        app._set_scene(setup_scene)
+        app.mouse_pos = (-1, -1)
+        _save(app, "network_setup_dark.png")
+
         scene = app._make_network_game_scene({
             "session_id": 1, "peer_name": "PC-Bob",
             "address": "192.168.1.42",
-            "rules": ("russian", "russian_strict", "brazilian", "english"),
+            "rules": ("russian", "russian_strict", "brazilian", "english", "podavki"),
             "initiator": True,
         })
         app._set_scene(scene)
@@ -156,6 +186,22 @@ def main() -> None:
         app.mouse_pos = (-1, -1)
         _save(app, "menu_dark.png")
 
+        app.open_modal(SettingsModal())
+        app.mouse_pos = (-1, -1)
+        _save(app, "settings_dark.png")
+        app.close_modal()
+
+        app.prepare_ai_game(6, "podavki")
+        app.mouse_pos = (-1, -1)
+        _save(app, "side_choice_dark.png")
+
+        app.prepare_pvp("podavki")
+        if app.scene is not None and hasattr(app.scene, "field_values"):
+            app.scene.field_values = ["Аня", "Боря"]
+        app.mouse_pos = (-1, -1)
+        _save(app, "side_choice_pvp_dark.png")
+        app.update_setting("variant", "russian")
+
         app.show_difficulty()
         app.mouse_pos = (-1, -1)
         _save(app, "difficulty_dark.png")
@@ -181,6 +227,15 @@ def main() -> None:
         _save(app, "hint_dark.png")
         app.close_modal()
 
+        app._set_scene(GameScene(_demo_podavki_session()))
+        app.mouse_pos = (-1, -1)
+        _save(app, "game_podavki_dark.png")
+
+        app.open_save_dialog()
+        app.mouse_pos = (-1, -1)
+        _save(app, "save_dialog_dark.png")
+        app.close_modal()
+
         app.open_editor(board=_editor_board(), turn=BLACK, variant_key="russian")
         app.mouse_pos = (-1, -1)
         _save(app, "editor_dark.png")
@@ -200,6 +255,14 @@ def main() -> None:
         app.mouse_pos = (-1, -1)
         _save(app, "menu_light.png")
         app.shutdown()
+        with tempfile.TemporaryDirectory(prefix="shashki-welcome-") as welcome_dir:
+            welcome_app = App(
+                data_dir=Path(welcome_dir), settings=None,
+                size=(1280, 840), enable_network=False,
+            )
+            welcome_app.mouse_pos = (-1, -1)
+            _save(welcome_app, "welcome_dark.png")
+            welcome_app.shutdown()
         _network_screenshots(Path(temp_dir) / "network-shots")
 
 

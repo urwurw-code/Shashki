@@ -32,7 +32,20 @@ def _clamp(value: float, low: int, high: int) -> int:
 
 
 class TutorialScene(Scene):
-    """Каталог из десяти уроков с прогрессом."""
+    """Каталог уроков с прогрессом и прокруткой (13 уроков, включая поддавки)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.scroll = 0
+        self._max_scroll = 0
+        self._grid_rect: pg.Rect | None = None
+
+    def enter(self, app: "App") -> None:
+        super().enter(app)
+        self.scroll = 0
+
+    def exit(self, app: "App") -> None:
+        pass
 
     def handle_event(self, event: pg.event.Event, app: "App") -> None:
         if event.type == pg.KEYDOWN:
@@ -40,6 +53,15 @@ class TutorialScene(Scene):
                 app.show_menu()
             elif event.key in (pg.K_RETURN, pg.K_KP_ENTER):
                 self.on_action("continue", app)
+            elif event.key in (pg.K_DOWN, pg.K_PAGEDOWN):
+                self.scroll = min(self._max_scroll, self.scroll + 80)
+            elif event.key in (pg.K_UP, pg.K_PAGEUP):
+                self.scroll = max(0, self.scroll - 80)
+        elif event.type == pg.MOUSEWHEEL:
+            if self._grid_rect is not None and self._grid_rect.collidepoint(app.mouse_pos):
+                self.scroll = max(
+                    0, min(self._max_scroll, self.scroll - int(event.y) * 52)
+                )
         elif event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
             action = self.hit_action(event.pos)
             if action is not None:
@@ -98,17 +120,26 @@ class TutorialScene(Scene):
         rows = (len(LESSONS) + 1) // 2
         row_gap = 8 if compact else 10
         col_gap = 12 if compact else 16
-        card_h = max(58, (grid_h - row_gap * (rows - 1)) // rows)
+        card_h = 64 if compact else 86
         card_w = (content_w - col_gap) // 2
+        total_h = rows * card_h + (rows - 1) * row_gap
+        self._max_scroll = max(0, total_h - grid_h)
+        self.scroll = max(0, min(self._max_scroll, self.scroll))
+        grid_rect = pg.Rect(margin_x, grid_top, content_w, max(1, grid_h))
+        self._grid_rect = grid_rect
         next_index = app.tutorial_next_index()
         next_index = next_index if 0 <= next_index < len(LESSONS) else None
+        old_clip = surface.get_clip()
+        surface.set_clip(grid_rect)
         for index, lesson in enumerate(LESSONS):
             row, col = divmod(index, 2)
             rect = pg.Rect(
                 margin_x + col * (card_w + col_gap),
-                grid_top + row * (card_h + row_gap),
+                grid_top + row * (card_h + row_gap) - self.scroll,
                 card_w, card_h,
             )
+            if rect.bottom < grid_rect.y or rect.y > grid_rect.bottom:
+                continue
             completed = progress.is_completed(lesson["id"])
             is_next = (index == next_index and not completed)
             hovered = rect.collidepoint(app.mouse_pos)
@@ -163,7 +194,21 @@ class TutorialScene(Scene):
                 family="body", size=9 if compact else 10, color=status_color,
                 bold=True, anchor="midright",
             )
-            self.register_hit(f"lesson:{index}", rect)
+            visible_rect = rect.clip(grid_rect)
+            if visible_rect.height > 4:
+                self.register_hit(f"lesson:{index}", visible_rect)
+        surface.set_clip(old_clip)
+        if self._max_scroll > 0:
+            track = pg.Rect(grid_rect.right - 5, grid_rect.y, 4, grid_rect.height)
+            rounded(surface, track, palette.border_soft, radius=2)
+            thumb_h = max(26, int(grid_rect.height * grid_rect.height / total_h))
+            thumb_y = grid_rect.y + int(
+                (grid_rect.height - thumb_h) * self.scroll / self._max_scroll
+            )
+            rounded(
+                surface, pg.Rect(track.x, thumb_y, 4, thumb_h),
+                palette.accent, radius=2,
+            )
 
         if next_index is not None:
             label = f"Продолжить обучение · {LESSONS[next_index]['title']}"

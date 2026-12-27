@@ -13,6 +13,7 @@ from typing import Any
 
 from .. import __version__
 from ..engine import VARIANT_LIST
+from ..names import normalize_player_name
 
 PROTOCOL_VERSION = 1
 DEFAULT_DISCOVERY_PORT = 54321
@@ -44,11 +45,9 @@ def new_id() -> str:
 
 
 def sanitize_name(name: Any, fallback: str = "PC") -> str:
-    """Очистить сетевое имя: без управляющих символов, до 32 символов."""
+    """Нормализовать сетевое имя (буквы/цифры/пробел/_/- , до 32 символов)."""
 
-    text = _CONTROL_CHARS.sub("", str(name or ""))
-    text = _SPACE_RUN.sub(" ", text).strip()
-    return text[:32] or fallback
+    return normalize_player_name(name, default=fallback)
 
 
 def clean_chat_text(text: Any) -> str:
@@ -68,7 +67,7 @@ def version_major(version: Any) -> int | None:
 
 
 def version_compatible(version: Any) -> bool:
-    """Совместима ли версия собеседника с текущим протоколом (старшая 2)."""
+    """Совместима ли версия собеседника с текущим протоколом (та же старшая)."""
 
     return version_major(version) == version_major(__version__)
 
@@ -276,15 +275,39 @@ def make_chat_message(*, sender: str, text: str, ts: float | None = None) -> dic
 
 
 def make_start_request(*, variant: str, initiator_color: str) -> dict[str, Any]:
+    if initiator_color not in ("white", "black", "random"):
+        initiator_color = "white"
     return {
         "type": "start_request",
         "variant": str(variant),
-        "initiator_color": "white" if initiator_color == "white" else "black",
+        "initiator_color": initiator_color,
     }
 
 
-def make_start_response(*, accepted: bool, reason: str = "") -> dict[str, Any]:
-    return {"type": "start_response", "accepted": bool(accepted), "reason": str(reason)[:200]}
+def make_start_response(
+    *,
+    accepted: bool,
+    reason: str = "",
+    initiator_color: str | None = None,
+) -> dict[str, Any]:
+    message: dict[str, Any] = {
+        "type": "start_response", "accepted": bool(accepted),
+        "reason": str(reason)[:200],
+    }
+    if initiator_color is not None:
+        message["initiator_color"] = (
+            initiator_color if initiator_color in ("white", "black", "random") else "white"
+        )
+    return message
+
+
+def make_side_draw(*, initiator_color: str) -> dict[str, Any]:
+    """Результат жребия: фактический цвет инициатора (белые или чёрные)."""
+
+    return {
+        "type": "side_draw",
+        "initiator_color": "white" if initiator_color == "white" else "black",
+    }
 
 
 def make_sync(*, ply: int, position_hash: str) -> dict[str, Any]:
@@ -341,6 +364,7 @@ __all__ = [
     "make_pong",
     "make_reject",
     "make_resign",
+    "make_side_draw",
     "make_start_request",
     "make_start_response",
     "make_sync",

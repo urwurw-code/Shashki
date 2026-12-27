@@ -4,7 +4,8 @@
 Запуск из любой папки: ``python tools/build_exe.py``.
 
 Результат: ``dist/Shashki.exe`` — один файл, без консольного окна, со звуками
-и иконкой внутри. Сохранения и логи создаются в ``saved/`` рядом с EXE.
+и иконкой внутри. Настройки, ``saves/``, ``logs/`` и прогресс создаются рядом
+с EXE (или в системной папке, если рядом писать нельзя).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from checkers import __version__ as APP_VERSION  # noqa: E402
 
 
 def _version_quad() -> str:
-    """Версия для Windows-ресурса в виде ``(2, 0, 0, 0)``."""
+    """Версия для Windows-ресурса в виде ``(3, 0, 0, 0)``."""
 
     parts = [int(part) for part in APP_VERSION.split(".") if part.isdigit()]
     while len(parts) < 3:

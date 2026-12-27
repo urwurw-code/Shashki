@@ -15,8 +15,11 @@ SOUND_NAMES = ("click", "move", "capture", "king", "win", "lose", "undo", "chat"
 class SoundManager:
     """Загружает WAV-эффекты и не падает, если звук недоступен."""
 
-    def __init__(self, sound_dir: Path, enabled: bool = True) -> None:
+    def __init__(
+        self, sound_dir: Path, enabled: bool = True, volume: float = 1.0
+    ) -> None:
         self.enabled = enabled
+        self.volume = max(0.0, min(1.0, float(volume)))
         self.available = False
         self.sounds: dict[str, pg.mixer.Sound] = {}
         try:
@@ -26,6 +29,7 @@ class SoundManager:
                 path = Path(sound_dir) / f"{name}.wav"
                 if path.exists():
                     self.sounds[name] = pg.mixer.Sound(str(path))
+            self._apply_volume()
             self.available = bool(self.sounds)
         except (pg.error, OSError, TypeError) as exc:  # pragma: no cover - зависит от звуковой карты
             logger.warning("Звук недоступен: %s", exc)
@@ -49,3 +53,16 @@ class SoundManager:
         """Включить или выключить звук."""
 
         self.enabled = bool(enabled)
+
+    def set_volume(self, volume: float) -> None:
+        """Установить общую громкость эффектов (0.0–1.0)."""
+
+        self.volume = max(0.0, min(1.0, float(volume)))
+        self._apply_volume()
+
+    def _apply_volume(self) -> None:
+        for sound in self.sounds.values():
+            try:
+                sound.set_volume(self.volume)
+            except pg.error:
+                pass

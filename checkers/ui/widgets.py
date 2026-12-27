@@ -530,6 +530,13 @@ def draw_icon(
             w,
         )
         line([(-0.04, 0.08), (0.38, -0.34)])
+    elif name == "pause":
+        for dx in (-0.2, 0.2):
+            pg.draw.rect(
+                target, color,
+                pg.Rect(pt(dx - 0.09, -0.34)[0], pt(dx - 0.09, -0.34)[1], int(s * 0.18), int(s * 0.68)),
+                w, border_radius=max(1, int(s * 0.05)),
+            )
     elif name == "sun":
         pg.draw.circle(target, color, pt(0, 0), int(s * 0.15))
         for i in range(8):

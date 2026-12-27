@@ -14,6 +14,7 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 
 import pygame as pg
 
+from checkers import storage
 from checkers.config import AppSettings
 from checkers.engine import (
     BLACK,
@@ -28,6 +29,7 @@ from checkers.ui.app import App
 from checkers.ui.editor import EditorScene
 from checkers.ui.game_screen import GameScene
 from checkers.ui.menu import DifficultyScene, MenuScene
+from checkers.ui.side_choice import SideChoiceScene
 from checkers.ui.modals import (
     ConfirmModal,
     ResultModal,
@@ -143,6 +145,8 @@ def test_menu_to_ai_game_and_ai_reply(ui_factory):
     assert app.scene.selected_level == 6
     assert app.settings.ai_level == 6
     ui.click("start")
+    assert isinstance(app.scene, SideChoiceScene)
+    ui.click("side:white")
     assert isinstance(app.scene, GameScene)
     scene = app.scene
     assert scene.session.mode == "ai"
@@ -226,17 +230,24 @@ def test_save_load_new_game_resign_and_result_modal(ui_factory):
     saved_notations = [entry.notation for entry in scene.session.history]
 
     ui.click("save")
-    assert app.save_path.exists()
+    from checkers.ui.file_dialogs import LoadGameModal, SaveGameDialog
+
+    assert isinstance(app.modal, SaveGameDialog)
+    ui.click("save.submit")
+    assert app.modal is None
+    assert storage.list_saved_games(app.data_dir)
     ui.click("new")
     assert isinstance(app.modal, ConfirmModal)
     ui.click("confirm")
+    assert isinstance(app.scene, SideChoiceScene)
+    ui.click("side:white")
     assert isinstance(app.scene, GameScene)
     assert app.modal is None
     assert app.scene.session.history == []
 
     ui.click("load")
-    assert isinstance(app.modal, ConfirmModal)
-    ui.click("confirm")
+    assert isinstance(app.modal, LoadGameModal)
+    ui.click("load.continue")
     assert isinstance(app.scene, GameScene)
     assert [entry.notation for entry in app.scene.session.history] == saved_notations
     assert app.scene.session.history[1].mover == BLACK
@@ -262,6 +273,8 @@ def test_save_load_new_game_resign_and_result_modal(ui_factory):
     # Загрузка прямо из главного меню открывает сохранённую (ещё не завершённую)
     # партию — сдачу мы не сохраняли.
     ui.click("load")
+    assert isinstance(app.modal, LoadGameModal)
+    ui.click("load.continue")
     assert isinstance(app.scene, GameScene)
     assert [entry.notation for entry in app.scene.session.history] == saved_notations
     assert app.modal is None
@@ -283,7 +296,12 @@ def test_save_during_ai_thinking_resumes_after_load(ui_factory):
     assert scene.ai_thinking is True
     # Сохраняем именно состояние «ход сделан, ИИ ещё думает».
     ui.click("save")
-    assert app.save_path.exists()
+    from checkers.ui.file_dialogs import SaveGameDialog
+
+    assert isinstance(app.modal, SaveGameDialog)
+    ui.click("save.submit")
+    assert app.modal is None
+    assert storage.list_saved_games(app.data_dir)
     app.load_saved_game(announce=False)
     restored = app.scene
     assert isinstance(restored, GameScene)
@@ -331,6 +349,7 @@ def test_settings_modal_and_rules_modal(ui_factory):
     assert app.palette.name == "dark"
     ui.click("close")
     assert app.modal is None
+    app.flush_settings()
     saved = AppSettings().load(app.settings_path)
     assert saved.theme == "dark"
     assert saved.animations is False
@@ -381,6 +400,8 @@ def test_editor_place_validate_save_load_and_start_pvp(ui_factory):
 
     # Запуск партии из произвольной позиции.
     ui.click("editor.start_pvp")
+    assert isinstance(app.scene, SideChoiceScene)
+    ui.click("side:white")
     assert isinstance(app.scene, GameScene)
     game = app.scene
     assert game.session.mode == "pvp"

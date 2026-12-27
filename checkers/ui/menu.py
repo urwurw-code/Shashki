@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pygame as pg
 
+from .. import storage
 from ..ai import AI_LEVELS, get_level
 from ..engine import RUSSIAN, RuleEngine, VARIANTS, VARIANT_LIST, get_variant, parse_square
 from .base import Scene
@@ -84,7 +85,7 @@ class MenuScene(Scene):
         if action == "ai":
             app.show_difficulty()
         elif action == "pvp":
-            app.start_pvp()
+            app.prepare_pvp()
         elif action == "editor":
             app.open_editor()
         elif action == "tutorial":
@@ -92,7 +93,7 @@ class MenuScene(Scene):
         elif action == "network":
             app.show_network()
         elif action == "load":
-            app.load_saved_game(announce=True)
+            app.open_load_dialog()
 
     # ------------------------------------------------------------------ отрисовка
     def draw(self, surface: pg.Surface, app: "App") -> None:
@@ -175,8 +176,9 @@ class MenuScene(Scene):
         y += int(subtitle_size * 1.25) + (14 if normal else 8)
 
         description = (
-            "Классическая игра в современном исполнении: четыре варианта правил, "
-            "десять уровней ИИ, интерактивное обучение и сетевая игра по локальной сети."
+            f"Классическая игра в современном исполнении: {len(VARIANT_LIST)} вариантов "
+            f"правил, десять уровней ИИ, интерактивное обучение из "
+            f"{app.tutorial_progress.total} уроков и сетевая игра по локальной сети."
         )
         desc_size = 16 if normal else 14
         desc_lines = book.wrapped(description, min(left_w, 540), family="body", size=desc_size)
@@ -191,7 +193,7 @@ class MenuScene(Scene):
         feature_y = y
         feature_x = left_x
         features = (
-            ("4 варианта правил", palette.accent_soft, palette.accent, "book", None),
+            (f"{len(VARIANT_LIST)} вариантов правил", palette.accent_soft, palette.accent, "book", None),
             ("10 уровней ИИ", palette.teal_soft, palette.teal, "robot", None),
             ("Обучение", palette.surface_alt, palette.text_muted, "book", palette.border_soft),
         )
@@ -250,7 +252,7 @@ class MenuScene(Scene):
         load_w = min(228, left_w - gap_small - network_w)
         network_rect = pg.Rect(left_x, y, network_w, secondary_h)
         load_rect = pg.Rect(network_rect.right + gap_small, y, load_w, secondary_h)
-        save_exists = app.save_path.exists()
+        save_exists = bool(storage.list_saved_games(app.data_dir))
         draw_button(
             surface, book, palette, network_rect, "Сетевая игра", icon="network",
             style="secondary", hovered=network_rect.collidepoint(app.mouse_pos),
@@ -347,7 +349,7 @@ class DifficultyScene(Scene):
             app.show_menu()
         elif action == "start":
             assert self.selected_level is not None and self.variant_key is not None
-            app.start_ai_game(self.selected_level, self.variant_key)
+            app.prepare_ai_game(self.selected_level, self.variant_key)
         elif action.startswith("variant:"):
             key = action.split(":", 1)[1]
             if key in VARIANTS:

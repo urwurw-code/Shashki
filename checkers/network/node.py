@@ -7,10 +7,11 @@ import queue
 import socket
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
 
 from .. import __version__
+from ..names import unique_display_name
 from . import protocol
 from .client import ConnectionRejected, perform_handshake
 from .connection import PeerConnection
@@ -142,7 +143,14 @@ class NetworkNode:
 
         if self.discovery is None:
             return []
-        return self.discovery.peers()
+        raw_peers = self.discovery.peers()
+        taken: set[str] = {self.name}
+        decorated: list[PeerInfo] = []
+        for peer in raw_peers:
+            shown = unique_display_name(peer.name, taken)
+            taken.add(shown)
+            decorated.append(peer if shown == peer.name else replace(peer, name=shown))
+        return sorted(decorated, key=lambda peer: (peer.name.lower(), peer.ip))
 
     def poll_events(self) -> list[NetworkEvent]:
         """Забрать все накопленные события (вызывать в главном потоке)."""
@@ -534,8 +542,10 @@ class NetworkNode:
             # Другие ожидающие подключения больше не нужны.
             others = list(self._candidates.values())
             self._candidates.clear()
+            clean_peer_name = protocol.sanitize_name(peer_name, "PC")
+            display_peer_name = unique_display_name(clean_peer_name, {self.name})
             self.session_meta = {
-                "peer_name": protocol.sanitize_name(peer_name, "PC"),
+                "peer_name": display_peer_name,
                 "address": address, "rules": tuple(rules),
                 "initiator": bool(initiator), "invited": bool(invited),
             }

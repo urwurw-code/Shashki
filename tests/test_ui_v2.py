@@ -13,10 +13,23 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 
 import pygame as pg
 
+from checkers import storage
 from checkers.config import AppSettings
+from checkers.engine import BLACK, WHITE
+from checkers.game import GameSession, SideSwitchEntry
 from checkers.network import NetworkNode
+from checkers.tutorial import LESSONS
 from checkers.ui.app import App
-from checkers.ui.modals import ConfirmModal, HintModal, RulesModal, SettingsModal
+from checkers.ui.analysis import AnalysisScene
+from checkers.ui.file_dialogs import LoadGameModal, ResumeGameModal, SaveGameDialog
+from checkers.ui.game_screen import GameScene
+from checkers.ui.menu import MenuScene
+from checkers.ui.modals import (
+    ConfirmModal, GameMenuModal, HintModal, ResultModal, RulesModal,
+)
+from checkers.ui.side_choice import SideChoiceScene
+from checkers.ui.welcome import WelcomeScene
+from checkers.ui.settings_modal import SettingsModal
 from checkers.ui.network_screens import (
     IncomingConnectionModal,
     InviteModal,
@@ -136,7 +149,9 @@ def test_tutorial_ui_flow_hint_and_progress(tmp_path):
         rig.click("tutorial")
         assert isinstance(app.scene, TutorialScene)
         lesson_actions = [action for _, action in app.scene.hits if action.startswith("lesson:")]
-        assert len(lesson_actions) == 10
+        # В каталоге 13 уроков; из-за прокрутки в кадре видны не все карточки.
+        assert len(lesson_actions) >= 5
+        assert len(LESSONS) == 13
         rig.click("lesson:0")
         assert isinstance(app.scene, TutorialLessonScene)
         scene = app.scene
@@ -185,6 +200,8 @@ def test_game_hint_modal_and_trainer_toast(tmp_path):
     try:
         app = rig.app
         rig.click("pvp")
+        assert "side:white" in {action for _, action in app.scene.hits}
+        rig.click("side:white")
         scene = app.scene
         assert app.settings.trainer is True
         # Обычный ход: «Тренер» показывает оценку в тосте.
@@ -231,8 +248,9 @@ def test_four_variants_in_settings_difficulty_editor_and_rules(tmp_path):
         rig.click("settings")
         assert isinstance(app.modal, SettingsModal)
         variant_hits = [a for _, a in app.modal.hits if a.startswith("settings.variant:")]
-        assert len(variant_hits) == 4
+        assert len(variant_hits) == 5
         assert "settings.toggle:trainer" in {a for _, a in app.modal.hits}
+        assert "settings.toggle:auto_save_on_exit" in {a for _, a in app.modal.hits}
         rig.click("settings.toggle:trainer")
         assert app.settings.trainer is False
         rig.click("close")
@@ -250,18 +268,20 @@ def test_four_variants_in_settings_difficulty_editor_and_rules(tmp_path):
         app.show_difficulty()
         rig.frame()
         difficulty_variants = [a for _, a in app.scene.hits if a.startswith("variant:")]
-        assert len(difficulty_variants) == 4
+        assert len(difficulty_variants) == 5
         app.open_editor()
         rig.frame()
         editor_hits = {a: r for r, a in app.scene.hits}
         assert "variant:russian_strict" in editor_hits
-        assert len([a for a in editor_hits if a.startswith("variant:")]) == 4
+        assert len([a for a in editor_hits if a.startswith("variant:")]) == 5
         first = editor_hits["variant:russian"]
         second = editor_hits["variant:russian_strict"]
         third = editor_hits["variant:brazilian"]
         fourth = editor_hits["variant:english"]
-        assert first.y == second.y and third.y == fourth.y and third.y > first.y
-        assert first.x == third.x and second.x == fourth.x
+        fifth = editor_hits["variant:podavki"]
+        assert first.y == second.y == third.y
+        assert fourth.y == fifth.y and fourth.y > first.y
+        assert first.x == fourth.x and second.x == fifth.x
     finally:
         rig.close()
 
@@ -444,9 +464,314 @@ def test_network_desync_dialog_and_log(tmp_path):
         app.modal.on_action("confirm", app)
         rig.frame(draw=False)
         assert isinstance(app.scene, NetworkScene)
-        logs = list(app.data_dir.glob("network_desync_*.json"))
+        logs = list((app.data_dir / "logs").glob("network_desync_*.json"))
         assert len(logs) == 1
         data = json.loads(logs[0].read_text(encoding="utf-8"))
         assert data["reason"] and data["position_hash"] and data["ply"] == 0
     finally:
         rig.close()
+
+
+# ---------------------------------------------------------------------- выбор стороны, имена, автосохранение
+def test_ai_side_choice_random_and_pause_menu_switch(tmp_path, monkeypatch):
+    rig = Rig(tmp_path)
+    try:
+        app = rig.app
+        monkeypatch.setattr(
+            "checkers.ui.side_choice.resolve_side_option",
+            lambda option: WHITE if option == "random" else option,
+        )
+        app.prepare_ai_game(4, "russian")
+        rig.frame()
+        assert isinstance(app.scene, SideChoiceScene)
+        actions = {act for _, act in app.scene.hits}
+        assert {"side:white", "side:black", "side:random"} <= actions
+        rig.click("side:random", frame=False)
+        rig.frame()
+        scene = app.scene
+        assert isinstance(scene, GameScene)
+        assert scene.session.human_color == WHITE
+        assert app.settings.default_side == "random"
+        assert scene.session.players[WHITE].kind == "human"
+        assert scene.session.players[BLACK].kind == "ai"
+
+        assert "pause" in {act for _, act in scene.hits}
+        rig.click("pause")
+        assert isinstance(app.modal, GameMenuModal)
+        assert "pause.side" in {act for _, act in app.modal.hits}
+        rig.click("pause.side")
+        assert app.modal is None
+        scene = app.scene
+        assert scene.session.human_color == BLACK
+        assert scene.session.players[BLACK].kind == "human"
+        assert scene.session.players[WHITE].kind == "ai"
+        assert any(isinstance(e, SideSwitchEntry) for e in scene.session.timeline)
+        assert app._toast_text == "Стороны изменены. Теперь вы играете чёрными."
+        assert app.autosave_path.exists()
+        # После смены стороны ИИ (белые) получает очередь и ходит сам —
+        # либо ещё думает, либо уже сделал ход.
+        assert scene.session.is_ai_turn or any(e.by_ai for e in scene.session.history)
+        scene._undo(app)
+        assert scene.session.human_color == WHITE
+        assert not any(isinstance(e, SideSwitchEntry) for e in scene.session.timeline)
+        assert app.modal is None
+    finally:
+        rig.close()
+
+
+def test_pvp_side_choice_names_and_switch_with_undo(tmp_path):
+    rig = Rig(tmp_path)
+    try:
+        app = rig.app
+        app.prepare_pvp("russian")
+        rig.frame()
+        assert isinstance(app.scene, SideChoiceScene)
+        app.scene.field_values = ["Аня", "Боря"]
+        rig.click("side:black")
+        scene = app.scene
+        assert isinstance(scene, GameScene)
+        assert scene.session.human_color == BLACK
+        assert scene.session.players[BLACK].name == "Аня"
+        assert scene.session.players[WHITE].name == "Боря"
+        assert scene.session.turn == WHITE
+        turn_before = scene.session.turn
+        rig.click("pause")
+        assert isinstance(app.modal, GameMenuModal)
+        rig.click("pause.side")
+        assert scene.session.turn == turn_before  # активный ход сохраняется
+        assert scene.session.players[WHITE].name == "Аня"
+        assert scene.session.players[BLACK].name == "Боря"
+        assert scene.session.human_color == WHITE
+        assert app._toast_text == (
+            "Стороны изменены. Теперь Аня играет белыми, Боря — чёрными."
+        )
+        scene._undo(app)
+        assert scene.session.players[BLACK].name == "Аня"
+        assert scene.session.players[WHITE].name == "Боря"
+        assert scene.session.human_color == BLACK
+        assert app._toast_text == "Смена стороны отменена."
+    finally:
+        rig.close()
+
+
+def test_first_run_welcome_and_name_settings(tmp_path):
+    data = tmp_path / "welcome"
+    app = App(
+        data_dir=data, settings=None, size=(900, 620), enable_network=False
+    )
+    try:
+        app.update(0.016)
+        app.render_frame(flip=False)
+        assert isinstance(app.scene, WelcomeScene)
+        assert {act for _, act in app.scene.hits} >= {"name", "start", "skip"}
+        app.process_event(pg.event.Event(pg.TEXTINPUT, {"text": "  Новичок   42 "}))
+        app.process_event(pg.event.Event(
+            pg.KEYDOWN, {"key": pg.K_RETURN, "mod": 0, "unicode": ""}
+        ))
+        app.update(0.016)
+        assert isinstance(app.scene, MenuScene)
+        assert app.settings.player_name == "Новичок 42"
+        assert app.settings.network.player_name == "Новичок 42"
+        raw = json.loads(app.settings_path.read_text(encoding="utf-8"))
+        assert raw["player_name"] == "Новичок 42"
+        assert raw["default_side"] == "white" and raw["default_ruleset"] == "russian"
+        assert app.autosave_path.parent.is_dir()
+        assert app.position_path.parent.is_dir()
+        rig = Rig(tmp_path / "settings")
+        try:
+            rig.click("settings")
+            modal = rig.app.modal
+            assert isinstance(modal, SettingsModal)
+            modal.name_text = ""
+            rig.click("settings.name.focus")
+            rig.text("  Иван   Петров ")
+            rig.click("settings.name.save")
+            assert rig.app.settings.player_name == "Иван Петров"
+            assert rig.app.settings.network.player_name == "Иван Петров"
+            assert modal.name_error == ""
+            modal.name_text = "<Иван>"
+            rig.click("settings.name.save")
+            assert modal.name_error
+            assert rig.app.settings.player_name == "Иван Петров"
+            rig.click("settings.toggle:auto_save_on_exit")
+            assert rig.app.settings.auto_save_on_exit is False
+            rig.app.flush_settings()
+            saved = json.loads(rig.app.settings_path.read_text(encoding="utf-8"))
+            assert saved["player_name"] == "Иван Петров"
+            assert saved["auto_save_on_exit"] is False
+            assert saved["network"]["player_name"] == "Иван Петров"
+        finally:
+            rig.close()
+    finally:
+        app.shutdown()
+
+
+def test_autosave_resume_manual_save_and_analysis(tmp_path):
+    data = tmp_path / "data"
+    app = App(
+        data_dir=data,
+        settings=AppSettings(animations=False, theme="dark", sound=False),
+        size=(900, 620), enable_network=False,
+    )
+    try:
+        app.start_pvp("russian", human_color=WHITE, white_name="Аня", black_name="Боря")
+        app.update(0.016)
+        app.render_frame(flip=False)
+        scene = app.scene
+        scene._human_play(scene.session.legal_moves()[0], app)
+        app.update(0.016)
+        assert app.autosave_path.exists()
+        assert not app.last_finished_path.exists()
+        history_notations = [e.notation for e in scene.session.history]
+    finally:
+        app.shutdown()
+
+    app2 = App(data_dir=data, settings=None, size=(900, 620), enable_network=False)
+    try:
+        app2.update(0.016)
+        app2.render_frame(flip=False)
+        assert isinstance(app2.modal, ResumeGameModal)
+        assert {"resume.continue", "resume.new", "resume.delete"} <= {
+            act for _, act in app2.modal.hits
+        }
+        app2.modal.on_action("resume.continue", app2)
+        app2.update(0.016)
+        app2.render_frame(flip=False)
+        restored = app2.scene
+        assert isinstance(restored, GameScene)
+        assert [e.notation for e in restored.session.history] == history_notations
+        assert restored.session.players[WHITE].name == "Аня"
+        assert restored.session.players[BLACK].name == "Боря"
+
+        app2.open_save_dialog()
+        app2.update(0.016)
+        app2.render_frame(flip=False)
+        modal = app2.modal
+        assert isinstance(modal, SaveGameDialog)
+        assert modal.folder == "saves" and modal.filename.startswith("party_")
+        modal.filename = "party_ui.json"
+        modal._submit(app2)
+        app2.update(0.016)
+        assert app2.modal is None
+        assert (data / "saves" / "party_ui.json").is_file()
+        assert "Партия сохранена: saves/party_ui.json" in app2._toast_text
+
+        app2.open_load_dialog()
+        app2.update(0.016)
+        app2.render_frame(flip=False)
+        load_modal = app2.modal
+        assert isinstance(load_modal, LoadGameModal)
+        assert {"load.continue", "load.analysis"} <= {act for _, act in load_modal.hits}
+        load_modal.on_action("load.analysis", app2)
+        app2.update(0.016)
+        app2.render_frame(flip=False)
+        analysis = app2.scene
+        assert isinstance(analysis, AnalysisScene)
+        assert analysis.index == analysis.total == len(restored.session.timeline)
+        analysis.on_action("analysis.start", app2)
+        app2.update(0.016)
+        app2.render_frame(flip=False)
+        assert analysis.index == 0
+        assert analysis.view.position == restored.session.initial_position
+        analysis.on_action("analysis.next", app2)
+        app2.update(0.016)
+        app2.render_frame(flip=False)
+        assert analysis.index == 1
+        assert analysis.view.position == restored.session.position
+    finally:
+        app2.shutdown()
+
+
+def test_resign_archives_autosave_to_last_finished(tmp_path):
+    rig = Rig(tmp_path)
+    try:
+        app = rig.app
+        app.start_pvp("russian")
+        rig.frame()
+        scene = app.scene
+        scene._human_play(scene.session.legal_moves()[0], app)
+        assert app.autosave_path.exists()
+        rig.click("resign")
+        assert isinstance(app.modal, ConfirmModal)
+        rig.click("confirm")
+        assert isinstance(app.modal, ResultModal)
+        assert app.scene.session.is_resigned
+        assert app.last_finished_path.exists()
+        assert not app.autosave_path.exists()
+    finally:
+        rig.close()
+
+
+def _connected_ui_pair(tmp_path):
+    node_a, node_b = _network_nodes()
+    a = Rig(tmp_path / "a", network_node=node_a)
+    b = Rig(tmp_path / "b", network_node=node_b)
+    a.app.show_network()
+    b.app.show_network()
+    assert _pump([a, b], lambda: bool(node_a.peers()) and bool(node_b.peers()))
+    a.frame()
+    a.click("manual.focus", frame=False)
+    a.text(f"127.0.0.1:{node_b.server_port}")
+    a.key(pg.K_RETURN)
+    assert _pump([a, b], lambda: isinstance(b.app.modal, IncomingConnectionModal))
+    b.app.render_frame(flip=False)
+    b.app.modal.on_action("confirm", b.app)
+    assert _pump(
+        [a, b],
+        lambda: isinstance(a.app.scene, NetworkGameScene)
+        and isinstance(b.app.scene, NetworkGameScene),
+    )
+    return a, b, node_a, node_b
+
+
+def test_network_side_random_draw_shown_to_both(tmp_path, monkeypatch):
+    a, b, _na, _nb = _connected_ui_pair(tmp_path)
+    try:
+        scene_a, scene_b = a.app.scene, b.app.scene
+        assert scene_a.initiator is True and scene_b.initiator is False
+        monkeypatch.setattr(
+            "checkers.ui.network_screens.random.choice",
+            lambda sequence: WHITE,
+        )
+        scene_a.on_action("setup.color:random", a.app)
+        assert scene_a.chosen_color == "random"
+        scene_a.on_action("setup.propose", a.app)
+        assert _pump([a, b], lambda: scene_b.phase == "confirm_start")
+        assert scene_b.pending_request == ("russian", "random")
+        b.app.render_frame(flip=False)
+        assert "confirm.swap" not in {act for _, act in scene_b.hits}
+        scene_b.on_action("confirm.accept", b.app)
+        assert _pump(
+            [a, b], lambda: scene_a.phase == "playing" and scene_b.phase == "playing"
+        )
+        assert scene_a.local_color == WHITE
+        assert scene_b.local_color == BLACK
+        assert scene_a.session.human_color == WHITE
+        assert scene_b.session.human_color == BLACK
+        assert a.app.settings.default_side == "random"
+    finally:
+        a.close()
+        b.close()
+
+
+def test_network_second_player_can_choose_opposite_side(tmp_path):
+    a, b, _na, _nb = _connected_ui_pair(tmp_path)
+    try:
+        scene_a, scene_b = a.app.scene, b.app.scene
+        scene_a.on_action("setup.color:white", a.app)
+        scene_a.on_action("setup.propose", a.app)
+        assert _pump([a, b], lambda: scene_b.phase == "confirm_start")
+        b.app.render_frame(flip=False)
+        assert "confirm.swap" in {act for _, act in scene_b.hits}
+        scene_b.on_action("confirm.swap", b.app)
+        assert _pump(
+            [a, b], lambda: scene_a.phase == "playing" and scene_b.phase == "playing"
+        )
+        # Инициатор предложил белые, второй выбрал противоположную — поменялись.
+        assert scene_a.local_color == BLACK
+        assert scene_b.local_color == WHITE
+        assert scene_a.session.players[WHITE].name == "PC-Bob"
+        assert scene_b.session.players[WHITE].name == "PC-Bob"
+    finally:
+        a.close()
+        b.close()

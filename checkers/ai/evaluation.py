@@ -54,7 +54,10 @@ def evaluate(position: Position, variant: RuleVariant) -> int:
 
     # Темп: право хода — небольшое, но реальное преимущество.
     score += 5 if position.turn == "white" else -5
-    return score
+    # В поддавках выгодно отдавать свои шашки и получать шашки соперника,
+    # поэтому оценка полностью инвертируется. Поиск/негамакс при этом не
+    # меняется: инверсия инкапсулирована в evaluate().
+    return -score if variant.is_podavki else score
 
 
 def evaluate_for_side_to_move(position: Position, variant: RuleVariant) -> int:

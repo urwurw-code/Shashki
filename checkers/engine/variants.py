@@ -31,6 +31,8 @@ class RuleVariant:
     promotion_mode: PromotionMode
     king_only_draw_plies: int
     rules_notes: tuple[str, ...]
+    quiet_draw_plies: int = 0
+    win_without_moves: bool = False
 
     @property
     def flying_kings_capture(self) -> bool:
@@ -43,6 +45,12 @@ class RuleVariant:
         """Является ли вариант строгими русскими шашками."""
 
         return self.key == "russian_strict"
+
+    @property
+    def is_podavki(self) -> bool:
+        """Является ли вариант поддавками (обратными шашками)."""
+
+        return self.key == "podavki"
 
 
 RUSSIAN = RuleVariant(
@@ -140,7 +148,37 @@ ENGLISH = RuleVariant(
     ),
 )
 
-VARIANT_LIST: tuple[RuleVariant, ...] = (RUSSIAN, STRICT_RUSSIAN, BRAZILIAN, ENGLISH)
+PODAVKI = RuleVariant(
+    key="podavki",
+    name="Поддавки",
+    short_name="Поддавки",
+    tagline="Цель — первым избавиться от своих шашек",
+    description=(
+        "Обратные шашки: выигрывает тот, кто первым останется без шашек или "
+        "без допустимых ходов. Обязательное взятие и правило большинства "
+        "сохраняются, а дамки — летучие, как в русских шашках."
+    ),
+    men_capture_backwards=True,
+    flying_kings=True,
+    max_capture=True,
+    promotion_mode="russian",
+    king_only_draw_plies=30,
+    quiet_draw_plies=30,
+    win_without_moves=True,
+    rules_notes=(
+        "Цель — первым избавиться от всех своих шашек. Игрок без шашек или без допустимого хода выигрывает.",
+        "Обязательное взятие сохраняется: если можно бить, обычный ход запрещён. Игрок стремится отдать свои шашки.",
+        "Действует правило большинства — обязательно брать наибольшее количество шашек; при равенстве максимумов можно выбрать любой вариант.",
+        "Дамки летучие: ходят и бьют по диагонали на любое расстояние, как в русских шашках.",
+        "Простая шашка, дошедшая до последней горизонтали, становится дамкой; при бое превращение происходит сразу, и бой продолжается уже дамкой.",
+        "Взятые шашки остаются на доске до конца боя — «турецкий удар».",
+        "Ничья: троекратное повторение позиции или 15 ходов каждой стороны (30 полуходов) без взятия.",
+    ),
+)
+
+VARIANT_LIST: tuple[RuleVariant, ...] = (
+    RUSSIAN, STRICT_RUSSIAN, BRAZILIAN, ENGLISH, PODAVKI,
+)
 VARIANTS: dict[str, RuleVariant] = {variant.key: variant for variant in VARIANT_LIST}
 DEFAULT_VARIANT = RUSSIAN
 

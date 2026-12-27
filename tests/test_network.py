@@ -159,8 +159,8 @@ def test_protocol_constructors_and_validation_helpers():
     assert announce["port"] == 54322
     assert announce["has_game"] is True
     assert set(protocol.SUPPORTED_RULES) == {variant.key for variant in VARIANT_LIST}
-    assert protocol.version_compatible("2.0.0")
-    assert protocol.version_compatible("2.9.1")
+    assert protocol.version_compatible("3.0.0")
+    assert protocol.version_compatible("3.9.1")
     assert not protocol.version_compatible("1.0.0")
     assert not protocol.version_compatible("garbage")
     assert protocol.sanitize_name("   ") == "PC"

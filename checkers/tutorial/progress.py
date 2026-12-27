@@ -86,11 +86,9 @@ class TutorialProgress:
     def save(self, path: Path) -> None:
         """Атомарно сохранить прогресс в JSON."""
 
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(path.suffix + ".tmp")
-        temp.write_text(
+        from ..storage import atomic_write_text
+
+        atomic_write_text(
+            Path(path),
             json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
-        temp.replace(path)

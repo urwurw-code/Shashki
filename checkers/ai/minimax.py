@@ -177,7 +177,7 @@ class AIPlayer:
         self.last_stats = SearchStats(level=level)
         started = time.monotonic()
 
-        if spec.use_book and use_book:
+        if spec.use_book and use_book and not self.variant.is_podavki:
             reply = book_reply(position, self.engine, self.rng)
             if reply is not None:
                 self.last_stats = SearchStats(
@@ -232,7 +232,12 @@ class AIPlayer:
             after = self.engine.apply_move(position, move)
             # После хода очередь переходит сопернику, поэтому оцениваем
             # позицию с точки зрения сделавшего ход, а не новой стороны.
-            value = float(evaluate(after, self.variant) * mover_sign)
+            outcome = self.engine.outcome(after)
+            if outcome is not None and outcome.winner is not None:
+                mover = "white" if mover_sign == 1 else "black"
+                value = float(MATE_SCORE if outcome.winner == mover else -MATE_SCORE)
+            else:
+                value = float(evaluate(after, self.variant) * mover_sign)
             if spec.kind == "noisy_greedy" and spec.noise:
                 value += rng.uniform(-spec.noise, spec.noise)
             if value > best_value:
@@ -284,6 +289,16 @@ class _Searcher:
         return evaluate(position, self.variant) if position.turn == "white" else -evaluate(
             position, self.variant
         )
+
+    def _terminal_value(self, ply: int) -> int:
+        """Оценка позиции, где у стороны хода нет ходов.
+
+        В обычных шашках это поражение, в поддавках — победа (инверсия).
+        """
+
+        if self.variant.win_without_moves:
+            return MATE_SCORE - ply
+        return -MATE_SCORE + ply
 
     def _order(
         self,
@@ -375,7 +390,7 @@ class _Searcher:
         self._tick()
         moves = self.engine.legal_moves(position)
         if not moves:
-            return -MATE_SCORE + ply
+            return self._terminal_value(ply)
         if depth <= 0:
             return self._quiescence(position, alpha, beta, ply, 2, moves)
 
@@ -442,7 +457,7 @@ class _Searcher:
         if moves is None:
             moves = self.engine.legal_moves(position)
             if not moves:
-                return -MATE_SCORE + ply
+                return self._terminal_value(ply)
         if remaining <= 0 or not moves[0].is_capture:
             return self._eval_stm(position)
 
