@@ -85,7 +85,7 @@ class TutorialScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         bar_h = draw_top_bar(surface, app, self, show_back=True, title="Обучение")
         compact = height < 720
@@ -313,8 +313,8 @@ class TutorialLessonScene(Scene):
                 self._clear_selection()
             else:
                 self.on_action("back", app)
-        elif key == pg.K_h:
-            self.on_action("hint", app)
+        elif app.is_hint_key(event):
+            self._handle_hint_hotkey(app)
         elif key == pg.K_PAGEUP:
             self.feed_scroll = max(0, self.feed_scroll - 160)
         elif key == pg.K_PAGEDOWN:
@@ -499,6 +499,22 @@ class TutorialLessonScene(Scene):
             self._show_hint(app, auto=True)
 
     # ------------------------------------------------------------------ подсказки и решение
+    def _handle_hint_hotkey(self, app: "App") -> None:
+        """H в обучении работает как кнопка «Показать решение» (п. 16.1)."""
+
+        if self.lesson_complete or self.solution_mode:
+            return
+        if not app.settings.hint_enabled:
+            app.toast("Подсказка отключена в настройках.", "info")
+            return
+        remaining = app.hint_cooldown_left() if hasattr(app, "hint_cooldown_left") else 0.0
+        if remaining > 0.0:
+            app.toast(f"Подсказка будет доступна через {remaining:.1f} с.", "info")
+            return
+        if hasattr(app, "mark_hint_request"):
+            app.mark_hint_request()
+        self.on_action("show_solution", app)
+
     def _show_hint(self, app: "App", *, auto: bool = False) -> None:
         if (
             self.lesson_complete
@@ -678,7 +694,7 @@ class TutorialLessonScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         compact = height < 720
         now = time.monotonic()
@@ -725,6 +741,7 @@ class TutorialLessonScene(Scene):
             last_move=self.last_move,
             show_hints=app.settings.show_hints and show_overlay,
             hint_path=hint_path,
+            piece_style=app.settings.pieces_style,
         )
 
         # ----- правая колонка -----

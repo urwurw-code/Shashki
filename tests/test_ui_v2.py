@@ -17,6 +17,7 @@ from checkers import storage
 from checkers.config import AppSettings
 from checkers.engine import BLACK, WHITE
 from checkers.game import GameSession, SideSwitchEntry
+from checkers.ai.hint import HintResult
 from checkers.network import NetworkNode
 from checkers.tutorial import LESSONS
 from checkers.ui.app import App
@@ -210,19 +211,24 @@ def test_game_hint_modal_and_trainer_toast(tmp_path):
         # Подсказка: подменяем асинхронный сервис, чтобы тест был детерминированным.
         calls = []
 
-        def fake_request(position, variant_key, level, *, on_result, on_error, time_limit=0.0):
-            calls.append((variant_key, level, position))
-            on_result(scene.session.legal_moves()[0])
+        def fake_request(position, variant_key, *, time_budget, on_result, on_error, max_depth=None):
+            move = scene.session.legal_moves()[0]
+            calls.append((variant_key, time_budget, position))
+            on_result(HintResult(
+                move=move, eval=0.35, depth=8, nodes=1234, elapsed=0.1,
+                score_cp=35,
+                explanation=f"Рекомендуемый ход: {move.notation()}. Оценка: +0.35 (в вашу пользу).",
+            ))
 
-        app.ai_service.request = fake_request
+        app.hint_service.request = fake_request
         rig.frame()
         assert "hint" in {action for _, action in app.scene.hits}
         rig.click("hint", frame=False)
         assert isinstance(app.modal, HintModal)
-        assert calls and calls[0][1] == 8
+        assert calls and abs(calls[0][1] - app.settings.hint_time_budget) < 1e-6
         assert scene.hint_move is not None
         assert app.modal.notation == scene.hint_move.notation()
-        assert "Рекомендую" in app.modal.explanation
+        assert "Рекомендуемый" in app.modal.explanation
         rig.frame()  # рисуем окно подсказки и стрелку — не должно быть исключений
         app.modal.on_action("close", app)
         assert app.modal is None

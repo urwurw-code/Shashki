@@ -10,6 +10,7 @@ from .coach import (
     grade_move,
 )
 from .evaluation import evaluate, evaluate_for_side_to_move
+from .hint import HINT_DEFAULT_DEPTH, HintEngine, HintResult, HintTimeout, explain_hint, rich_evaluate
 from .minimax import (
     AI_LEVELS,
     LEVEL_NAMES,
@@ -27,11 +28,15 @@ from .minimax import (
 __all__ = [
     "AI_LEVELS",
     "HINT_LEVEL",
+    "HINT_DEFAULT_DEPTH",
     "LEVEL_NAMES",
     "MATE_SCORE",
     "TRAINER_GRADES",
     "AIPlayer",
     "HintExplanation",
+    "HintEngine",
+    "HintResult",
+    "HintTimeout",
     "LevelSpec",
     "MoveGrade",
     "SearchAborted",
@@ -43,6 +48,8 @@ __all__ = [
     "evaluate",
     "evaluate_for_side_to_move",
     "explain_move",
+    "explain_hint",
     "get_level",
     "grade_move",
+    "rich_evaluate",
 ]

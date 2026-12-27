@@ -16,6 +16,7 @@ from ..engine import (
     promotion_row,
 )
 from .theme import Palette, alpha, mix
+from .pieces import normalize_piece_style, render_styled_piece
 from .widgets import FontBook, draw_shadow, rounded
 
 
@@ -142,14 +143,25 @@ class BoardRenderer:
 
     # ------------------------------------------------------------------ шашки
     def _piece_surface(
-        self, piece: Piece, radius: int, palette: Palette
+        self, piece: Piece, radius: int, palette: Palette, style: str = "classic"
     ) -> tuple[pg.Surface, float, float]:
-        key = (palette.name, piece.color, piece.king, radius)
+        style = normalize_piece_style(style)
+        key = (palette.name, piece.color, piece.king, radius, style)
         cached = self._pieces.get(key)
         if cached is not None:
             return cached
         if len(self._pieces) > 260:
             self._pieces.clear()
+
+        if style != "classic":
+            try:
+                result = render_styled_piece(style, piece.color, piece.king, radius, palette)
+            except Exception:  # noqa: BLE001 - неизвестный стиль откатывается к классике
+                style = "classic"
+                key = (palette.name, piece.color, piece.king, radius, style)
+            else:
+                self._pieces[key] = result
+                return result
 
         radius = max(6, int(radius))
         ss = 3
@@ -253,6 +265,13 @@ class BoardRenderer:
         self._pieces[key] = (final, anchor_x, anchor_y)
         return final, anchor_x, anchor_y
 
+    def piece_surface(
+        self, piece: Piece, radius: int, palette: Palette, style: str = "classic"
+    ) -> tuple[pg.Surface, float, float]:
+        """Публичный доступ к спрайту шашки (для превью в настройках)."""
+
+        return self._piece_surface(piece, radius, palette, style)
+
     def _blit_piece(
         self,
         target: pg.Surface,
@@ -262,8 +281,9 @@ class BoardRenderer:
         palette: Palette,
         *,
         layer_alpha: int | None = None,
+        style: str = "classic",
     ) -> None:
-        surf, ax, ay = self._piece_surface(piece, radius, palette)
+        surf, ax, ay = self._piece_surface(piece, radius, palette, style)
         if layer_alpha is not None:
             surf = surf.copy()
             surf.set_alpha(layer_alpha)
@@ -290,6 +310,8 @@ class BoardRenderer:
         promo_flash: tuple[Coord, float] | None = None,
         preview: tuple[Coord, Piece | None] | None = None,
         hint_path: tuple[Coord, ...] | None = None,
+        hint_paths: Sequence[tuple[Coord, ...]] | None = None,
+        piece_style: str = "classic",
     ) -> None:
         """Нарисовать доску, шашки, подсветки и активную анимацию."""
 
@@ -452,11 +474,11 @@ class BoardRenderer:
                     continue
                 row, col = divmod(idx, 8)
                 cx, cy = geom.center((row, col))
-                self._blit_piece(surface, piece, (cx, cy), base_radius, palette)
+                self._blit_piece(surface, piece, (cx, cy), base_radius, palette, style=piece_style)
         else:
             for row, col, piece in base_board.pieces():
                 cx, cy = geom.center((row, col))
-                self._blit_piece(surface, piece, (cx, cy), base_radius, palette)
+                self._blit_piece(surface, piece, (cx, cy), base_radius, palette, style=piece_style)
 
         if animation is not None and moving_piece is not None:
             move = animation.move
@@ -499,7 +521,7 @@ class BoardRenderer:
                         (glow.get_width() // 2, glow.get_height() // 2), int(base_radius * 1.22),
                     )
                     surface.blit(glow, (int(x - glow.get_width() / 2), int(y - glow.get_height() / 2)))
-                self._blit_piece(surface, draw_piece, (x, y), moving_radius, palette)
+                self._blit_piece(surface, draw_piece, (x, y), moving_radius, palette, style=piece_style)
 
         # ----- вспышка превращения -----
         if promo_flash is not None:
@@ -526,37 +548,60 @@ class BoardRenderer:
                     pg.draw.circle(layer, alpha(palette.selection, int(230 * (1 - t))), (px, py), spark)
                 surface.blit(layer, (cx - size // 2, cy - size // 2))
 
-        # ----- подсказка/решение: стрелка по ожидаемому маршруту -----
-        if hint_path:
+        # ----- подсказка/решение: стрелки по маршрутам (включая равноценные) -----
+        chosen_paths: list[tuple[Coord, ...]] = []
+        if hint_paths:
+            chosen_paths = [tuple(path) for path in hint_paths if path]
+        elif hint_path:
+            chosen_paths = [tuple(hint_path)]
+        if chosen_paths:
             layer = pg.Surface(geom.board.size, pg.SRCALPHA)
-            points = [
-                (geom.center(coord)[0] - bx, geom.center(coord)[1] - by)
-                for coord in hint_path
-            ]
             pulse = 0.5 + 0.5 * math.sin(now * 5.0)
-            color = palette.selection
-            for first, second in zip(points, points[1:]):
-                dx, dy = second[0] - first[0], second[1] - first[1]
-                length = math.hypot(dx, dy) or 1.0
-                ux, uy = dx / length, dy / length
-                px, py = -uy, ux
-                head = sq * 0.17
-                tip = second
-                left = (tip[0] - ux * head + px * head * 0.55, tip[1] - uy * head + py * head * 0.55)
-                right = (tip[0] - ux * head - px * head * 0.55, tip[1] - uy * head - py * head * 0.55)
-                pg.draw.line(layer, alpha(color, 60), first, second, max(7, int(sq * 0.14)))
-                pg.draw.line(layer, alpha(color, 210), first, second, max(3, int(sq * 0.055)))
-                pg.draw.polygon(layer, alpha(color, 235), [tip, left, right])
-            glow_alpha = int(28 + 22 * pulse)
-            for index, point in enumerate(points):
-                if index == 0:
-                    pg.draw.circle(layer, alpha(color, glow_alpha), point, int(base_radius * 1.25))
-                    pg.draw.circle(layer, alpha(color, 240), point, int(base_radius * 1.13), max(3, int(sq * 0.06)))
-                elif index == len(points) - 1:
-                    pg.draw.circle(layer, alpha(color, 248), point, int(sq * 0.34), max(3, int(sq * 0.07)))
-                    pg.draw.circle(layer, alpha(color, 220), point, max(2, int(sq * 0.07)))
-                else:
-                    pg.draw.circle(layer, alpha(color, 215), point, max(3, int(sq * 0.08)))
+            for path_index, path in enumerate(chosen_paths):
+                points = [
+                    (geom.center(coord)[0] - bx, geom.center(coord)[1] - by)
+                    for coord in path
+                ]
+                color = (
+                    palette.hint_arrow if path_index == 0
+                    else mix(palette.hint_arrow, palette.text, 0.35)
+                )
+                stronger = path_index == 0
+                for first, second in zip(points, points[1:]):
+                    dx, dy = second[0] - first[0], second[1] - first[1]
+                    length = math.hypot(dx, dy) or 1.0
+                    ux, uy = dx / length, dy / length
+                    px, py = -uy, ux
+                    head = sq * (0.17 if stronger else 0.13)
+                    tip = second
+                    left = (tip[0] - ux * head + px * head * 0.55, tip[1] - uy * head + py * head * 0.55)
+                    right = (tip[0] - ux * head - px * head * 0.55, tip[1] - uy * head - py * head * 0.55)
+                    pg.draw.line(
+                        layer, alpha(color, 60 if stronger else 38), first, second,
+                        max(5, int(sq * (0.14 if stronger else 0.09))),
+                    )
+                    pg.draw.line(
+                        layer, alpha(color, 210 if stronger else 150), first, second,
+                        max(2, int(sq * (0.055 if stronger else 0.038))),
+                    )
+                    pg.draw.polygon(layer, alpha(color, 235 if stronger else 190), [tip, left, right])
+                glow_alpha = int(28 + 22 * pulse) if stronger else 18
+                for index, point in enumerate(points):
+                    if index == 0:
+                        pg.draw.circle(layer, alpha(color, glow_alpha), point, int(base_radius * 1.25))
+                        pg.draw.circle(
+                            layer, alpha(color, 240 if stronger else 170), point,
+                            int(base_radius * (1.13 if stronger else 1.06)),
+                            max(2, int(sq * (0.06 if stronger else 0.04))),
+                        )
+                    elif index == len(points) - 1:
+                        pg.draw.circle(layer, alpha(color, 248 if stronger else 190), point,
+                                       int(sq * (0.34 if stronger else 0.28)),
+                                       max(2, int(sq * (0.07 if stronger else 0.045))))
+                        pg.draw.circle(layer, alpha(color, 220 if stronger else 170), point,
+                                       max(2, int(sq * (0.07 if stronger else 0.055))))
+                    else:
+                        pg.draw.circle(layer, alpha(color, 215), point, max(2, int(sq * 0.08)))
             surface.blit(layer, (bx, by))
 
         # ----- призрак шашки в редакторе -----
@@ -566,7 +611,7 @@ class BoardRenderer:
             if preview_piece is not None:
                 self._blit_piece(
                     surface, preview_piece, (cx, cy), base_radius, palette,
-                    layer_alpha=155,
+                    layer_alpha=155, style=piece_style,
                 )
                 pg.draw.circle(
                     surface, palette.selection, (cx, cy), int(base_radius * 1.09),

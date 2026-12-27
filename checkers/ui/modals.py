@@ -742,12 +742,13 @@ class GameMenuModal(Modal):
 
 
 class HintModal(Modal):
-    """Окно с рекомендованным ходом и объяснением ИИ."""
+    """Окно с рекомендованным ходом и программным объяснением."""
 
-    def __init__(self, notation: str, explanation: str) -> None:
+    def __init__(self, notation: str, explanation: str, *, result=None) -> None:
         super().__init__()
         self.notation = notation
         self.explanation = explanation
+        self.result = result
         self.close_on_outside = True
 
     def draw(self, surface: pg.Surface, app: "App") -> None:
@@ -759,11 +760,11 @@ class HintModal(Modal):
         pg.draw.circle(surface, badge, (x + 26, card.y + 58), 27)
         draw_icon(surface, "book", (x + 26, card.y + 58), 26, palette.accent)
         book.text(
-            surface, "Подсказка ИИ", (x + 66, card.y + 43),
+            surface, "Умная подсказка", (x + 66, card.y + 43),
             family="display", size=27, color=palette.text, bold=True,
         )
         book.text(
-            surface, "Один из сильных ходов в вашей позиции", (x + 67, card.y + 78),
+            surface, "Лучший ход по глубокому расчёту и его разбор", (x + 67, card.y + 78),
             family="body", size=12, color=palette.text_muted,
         )
         # Плашка с рекомендованным ходом.
@@ -787,6 +788,17 @@ class HintModal(Modal):
             surface, self.explanation, text_rect,
             size=14, color=palette.text_muted, line_gap=1.3,
         )
+        if self.result is not None:
+            meta = (
+                f"Глубина: {self.result.depth}  ·  узлов: {self.result.nodes}  ·  "
+                f"{self.result.elapsed:.2f} с"
+            )
+            if self.result.alternatives:
+                meta += f"  ·  равноценных ходов: {len(self.result.equal_moves)}"
+            book.text(
+                surface, meta, (x, card.y + 374),
+                family="body", size=11, color=palette.text_faint, max_width=card.width - 76,
+            )
         ok = pg.Rect(cx - 100, card.bottom - 66, 200, 42)
         draw_button(
             surface, book, palette, ok, "Понятно", style="primary",

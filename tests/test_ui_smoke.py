@@ -332,12 +332,6 @@ def test_settings_modal_and_rules_modal(ui_factory):
 
     ui.click("settings")
     assert isinstance(app.modal, SettingsModal)
-    ui.click("settings.theme:light")
-    assert app.settings.theme == "light"
-    assert app.palette.name == "light"
-    # Палитра применилась к текущему кадру без перезапуска.
-    assert app.scene is not None
-
     ui.click("settings.toggle:animations")
     assert app.settings.animations is False
     ui.click("settings.toggle:sound")
@@ -345,6 +339,12 @@ def test_settings_modal_and_rules_modal(ui_factory):
     assert app.sound.enabled is False
     ui.click("settings.variant:english")
     assert app.settings.variant == "english"
+    ui.click("settings.tab:themes")
+    ui.click("settings.theme:light")
+    assert app.settings.theme == "light"
+    assert app.palette.name == "light"
+    # Палитра применилась к текущему кадру без перезапуска.
+    assert app.scene is not None
     ui.click("settings.theme:dark")
     assert app.palette.name == "dark"
     ui.click("close")

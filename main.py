@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import signal
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -110,9 +111,30 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    app = None
     try:
         app = App(data_dir=data_dir)
-        app.run()
+
+        def _on_signal(signum, _frame):
+            logging.getLogger("checkers").warning(
+                "Получен сигнал %s — сохраняем состояние перед выходом", signum
+            )
+            try:
+                app.request_exit()
+            except Exception:  # noqa: BLE001 - обработчик не должен падать
+                logging.getLogger("checkers").exception("Ошибка выхода по сигналу")
+
+        for signal_name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, signal_name, None)
+            if sig is not None:
+                try:
+                    signal.signal(sig, _on_signal)
+                except (ValueError, OSError):
+                    pass
+        try:
+            app.run()
+        finally:
+            app.shutdown()
     except Exception:
         logging.getLogger("checkers").exception("Критическая ошибка приложения")
         raise

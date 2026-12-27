@@ -106,7 +106,7 @@ class WelcomeScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         compact = height < 720
         now = time.monotonic()

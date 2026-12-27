@@ -291,7 +291,7 @@ class EditorScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         bar_h = draw_top_bar(surface, app, self, show_back=True)
 
@@ -335,6 +335,7 @@ class EditorScene(Scene):
             cursor=self.cursor if self.keyboard_mode else None,
             hover=hover_coord if not self.keyboard_mode else None,
             preview=preview,
+            piece_style=app.settings.pieces_style,
         )
 
         # ----- панель редактора -----

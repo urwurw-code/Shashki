@@ -281,15 +281,27 @@ def test_new_settings_schema_roundtrip_and_aliases(tmp_path):
 
 def test_corrupted_settings_backup_and_validation(tmp_path, monkeypatch):
     path = tmp_path / "settings.json"
+    # Первое сохранение создаёт файл, второе — резервную копию предыдущего.
+    storage.save_settings(AppSettings(theme="light"), path)
+    storage.save_settings(AppSettings(theme="dark"), path)
+    backup = tmp_path / "settings.json.bak"
+    assert backup.exists()
+    assert json.loads(backup.read_text(encoding="utf-8"))["theme"] == "light"
+
     path.write_text("{broken", encoding="utf-8")
     loaded = storage.load_settings(path)
-    assert loaded == AppSettings().normalized()
-    backup = tmp_path / "settings.json.bak"
-    assert backup.read_text(encoding="utf-8") == "{broken"
+    assert loaded.theme == "light"
     assert loaded.variant == "russian"
+    # Основной файл восстановлен из .bak.
+    assert json.loads(path.read_text(encoding="utf-8"))["theme"] == "light"
+    check_path = tmp_path / "broken-no-backup" / "settings.json"
+    check_path.parent.mkdir()
+    check_path.write_text("{broken", encoding="utf-8")
+    assert storage.load_settings(check_path) == AppSettings().normalized()
 
     path.write_text("[]", encoding="utf-8")
-    assert AppSettings().load(path) == AppSettings().normalized()
+    # После восстановления .bak содержит валидную копию; load не падает.
+    assert isinstance(AppSettings().load(path).theme, str)
 
     partial = AppSettings.from_dict({
         "default_ruleset": "podavki", "theme": "neon", "last_ai_level": 99,

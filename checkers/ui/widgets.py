@@ -331,21 +331,34 @@ def hline(target: pg.Surface, color: ColorRGB, y: int, x1: int, x2: int) -> None
     pg.draw.line(target, color, (x1, y), (x2, y), 1)
 
 
-def paint_background(target: pg.Surface, palette: Palette) -> None:
-    """Залить фон и добавить два мягких цветовых пятна."""
+def paint_background(
+    target: pg.Surface, palette: Palette, app: object | None = None
+) -> None:
+    """Нарисовать фон выбранного оформления (по умолчанию — Classic)."""
 
-    width, height = target.get_size()
-    target.fill(palette.bg)
-    layer = pg.Surface((width, height), pg.SRCALPHA)
-    pg.draw.circle(
-        layer, alpha(palette.accent, 16),
-        (int(width * 0.84), int(height * 0.42)), int(min(width, height) * 0.46),
-    )
-    pg.draw.circle(
-        layer, alpha(palette.teal, 10),
-        (int(width * 0.07), int(height * 0.94)), int(min(width, height) * 0.34),
-    )
-    target.blit(layer, (0, 0))
+    layout_key = "classic"
+    if app is not None:
+        try:
+            layout_key = app.settings.ui_layout
+        except Exception:  # noqa: BLE001
+            layout_key = "classic"
+    try:
+        from .layouts import render_background
+
+        render_background(target, palette, layout_key)
+    except Exception:  # noqa: BLE001 - оформление не должно ронять отрисовку
+        width, height = target.get_size()
+        target.fill(palette.bg)
+        layer = pg.Surface((width, height), pg.SRCALPHA)
+        pg.draw.circle(
+            layer, alpha(palette.accent, 16),
+            (int(width * 0.84), int(height * 0.42)), int(min(width, height) * 0.46),
+        )
+        pg.draw.circle(
+            layer, alpha(palette.teal, 10),
+            (int(width * 0.07), int(height * 0.94)), int(min(width, height) * 0.34),
+        )
+        target.blit(layer, (0, 0))
 
 
 def draw_brand(

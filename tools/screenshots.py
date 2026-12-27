@@ -41,6 +41,8 @@ from checkers.ui.app import App
 from checkers.ui.game_screen import GameScene
 from checkers.ui.modals import HintModal
 from checkers.ui.settings_modal import SettingsModal
+from checkers.ui.theme_editor import ThemeEditorModal
+from checkers.ai.hint import HintEngine
 
 OUT = ROOT / "docs" / "screenshots"
 
@@ -189,6 +191,21 @@ def main() -> None:
         app.open_modal(SettingsModal())
         app.mouse_pos = (-1, -1)
         _save(app, "settings_dark.png")
+        for tab, filename in (
+            ("themes", "settings_themes_dark.png"),
+            ("layout", "settings_layout_dark.png"),
+            ("pieces", "settings_pieces_dark.png"),
+            ("hint", "settings_hint_dark.png"),
+        ):
+            app.modal.tab = tab
+            app.mouse_pos = (-1, -1)
+            _save(app, filename)
+        app.close_modal()
+
+        app.open_modal(ThemeEditorModal(app))
+        app.mouse_pos = (-1, -1)
+        _save(app, "theme_editor_dark.png")
+        app.modal.close(app)
         app.close_modal()
 
         app.prepare_ai_game(6, "podavki")
@@ -217,12 +234,16 @@ def main() -> None:
         app.mouse_pos = (-1, -1)
         _save(app, "game_dark.png")
 
-        # Окно подсказки ИИ и стрелка по доске.
+        # Умная подсказка и стрелка по доске.
         scene._clear_selection()
-        hint_move = next(iter(scene.session.legal_moves()))
-        scene.hint_move = hint_move
-        explanation = explain_move(scene.session.rules, scene.session.position, hint_move)
-        app.open_modal(HintModal(hint_move.notation(), explanation.text))
+        hint_result = HintEngine(scene.session.variant).suggest(
+            scene.session.position, 0.6
+        )
+        scene.hint_move = hint_result.move
+        scene.hint_result = hint_result
+        app.open_modal(HintModal(
+            hint_result.notation, hint_result.explanation, result=hint_result
+        ))
         app.mouse_pos = (-1, -1)
         _save(app, "hint_dark.png")
         app.close_modal()

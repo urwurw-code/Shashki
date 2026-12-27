@@ -59,6 +59,7 @@ class Palette:
     crown_black: ColorRGB
     modal_overlay: ColorRGBA
     shadow_alpha: int = 85
+    hint_arrow: ColorRGB = (255, 210, 125)
 
 
 DARK = Palette(
@@ -167,7 +168,12 @@ THEMES: dict[str, Palette] = {"dark": DARK, "light": LIGHT}
 def get_palette(name: str) -> Palette:
     """Вернуть палитру по имени, с запасным тёмным вариантом."""
 
-    return THEMES.get(name, DARK)
+    try:
+        from .themes import get_theme
+
+        return get_theme(name).palette()
+    except Exception:  # noqa: BLE001 - темы не должны ронять интерфейс
+        return THEMES.get(name, DARK)
 
 
 def mix(first: ColorRGB, second: ColorRGB, amount: float) -> ColorRGB:

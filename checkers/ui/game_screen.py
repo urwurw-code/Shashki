@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING
 import pygame as pg
 
 from .. import storage
-from ..ai import HINT_LEVEL, explain_move, grade_move
+from ..ai import grade_move
+from ..ai.hint import HintResult, explain_hint
 from ..engine import (
     BLACK,
     WHITE,
@@ -87,6 +88,7 @@ class GameScene(Scene):
         self.ai_started = 0.0
         self.hint_thinking = False
         self.hint_move: Move | None = None
+        self.hint_result: HintResult | None = None
         self._geometry: BoardGeometry | None = None
         self._result_announced: Outcome | None = None
         self._active = False
@@ -102,6 +104,7 @@ class GameScene(Scene):
         self.ai_thinking = False
         self.hint_thinking = False
         self.hint_move = None
+        self.hint_result = None
         self._last_now = time.monotonic()
         self._refresh_hints()
         if self.session.is_over:
@@ -112,6 +115,7 @@ class GameScene(Scene):
     def exit(self, app: "App") -> None:
         self._active = False
         app.ai_service.cancel()
+        app.hint_service.cancel()
         self.ai_thinking = False
         self.hint_thinking = False
         self.anim = None
@@ -139,6 +143,7 @@ class GameScene(Scene):
     def _clear_hint(self) -> None:
         self.hint_thinking = False
         self.hint_move = None
+        self.hint_result = None
 
     def _clear_selection(self) -> None:
         self.selected = None
@@ -202,7 +207,7 @@ class GameScene(Scene):
             self.on_action("flip", app)
         elif key == pg.K_n:
             self._new_game(app)
-        elif key == pg.K_h:
+        elif app.is_hint_key(event):
             self._request_hint(app)
         elif key in (pg.K_LEFT, pg.K_a):
             self._move_cursor(0, -1, app)
@@ -295,6 +300,7 @@ class GameScene(Scene):
             app.toast(hint, "info")
             return
         app.ai_service.cancel()
+        app.hint_service.cancel()
         self.ai_thinking = False
         self._clear_hint()
         self.anim = None
@@ -328,15 +334,45 @@ class GameScene(Scene):
             self._start_ai(app)
 
     def _request_hint(self, app: "App") -> None:
-        """Попросить ИИ предложить сильный ход и объяснить его идею."""
+        """Запустить/перезапустить фоновую высокоинтеллектуальную подсказку."""
 
-        if not self._interactive or self.hint_thinking:
+        if self.session.is_over:
             return
+        if not app.settings.hint_enabled:
+            app.toast("Подсказка отключена в настройках.", "info")
+            return
+        if app.settings.hint_only_in_tutorial:
+            app.toast("Подсказка включена только в обучении.", "info")
+            return
+        if self.session.network_game:
+            app.toast("Подсказка отключена в сетевой игре", "info")
+            return
+        if not self._interactive:
+            if self.ai_thinking:
+                app.toast("Дождитесь ответа ИИ — затем подсказка будет доступна.", "info")
+            return
+        if self.hint_thinking:
+            # Повторное нажатие H или кнопки во время расчёта: отмена и пересчёт.
+            app.hint_service.cancel()
+            self.hint_thinking = False
+            self.hint_move = None
+            self.hint_result = None
+        else:
+            remaining = app.hint_cooldown_left() if hasattr(app, "hint_cooldown_left") else 0.0
+            if remaining > 0.0:
+                app.toast(
+                    f"Подсказка будет доступна через {remaining:.1f} с.", "info"
+                )
+                return
+            if hasattr(app, "mark_hint_request"):
+                app.mark_hint_request()
         position = self.session.position
         self.hint_thinking = True
         self.hint_move = None
+        self.hint_result = None
+        budget = float(getattr(app.settings, "hint_time_budget", 2.0))
 
-        def on_result(move: Move) -> None:
+        def on_result(result: HintResult) -> None:
             self.hint_thinking = False
             if (
                 not self._active
@@ -345,27 +381,68 @@ class GameScene(Scene):
                 or self.anim is not None
             ):
                 return
-            canonical = self.session.rules.find_legal(self.session.position, move)
+            canonical = self.session.rules.find_legal(
+                self.session.position, result.move
+            )
             if canonical is None:
                 return
-            explanation = explain_move(
-                self.session.rules, self.session.position, canonical
-            )
+            result.move = canonical
+            canonical_alternatives: list[Move] = []
+            for alternative in result.alternatives:
+                found = self.session.rules.find_legal(
+                    self.session.position, alternative
+                )
+                if found is not None:
+                    canonical_alternatives.append(found)
+            result.alternatives = canonical_alternatives
             self.hint_move = canonical
+            self.hint_result = result
             self._palette = app.palette
-            app.open_modal(HintModal(canonical.notation(), explanation.text))
+            text = self._format_hint_text(result, app)
             app.sound.play("click")
+            if app.modal is None:
+                app.open_modal(HintModal(canonical.notation(), text, result=result))
+            else:
+                app.toast("Подсказка готова — закройте окно, чтобы увидеть стрелку.", "info")
 
         def on_error(exc: BaseException) -> None:
             self.hint_thinking = False
             if self._active and self._interactive:
                 logger.warning("Не удалось получить подсказку: %s", exc)
-                app.toast("Не удалось получить подсказку ИИ. Попробуйте ещё раз.", "error")
+                app.toast(f"Не удалось получить подсказку: {exc}", "error")
 
-        app.ai_service.request(
-            position, self.session.variant.key, HINT_LEVEL,
-            on_result=on_result, on_error=on_error, time_limit=1.3,
-        )
+        try:
+            app.hint_service.request(
+                position, self.session.variant.key,
+                time_budget=budget, on_result=on_result, on_error=on_error,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.hint_thinking = False
+            logger.warning("Не удалось запустить подсказку: %s", exc)
+            app.toast(f"Не удалось запустить подсказку: {exc}", "error")
+
+    def _format_hint_text(self, result: HintResult, app: "App") -> str:
+        if app.settings.hint_show_explanation:
+            if app.settings.hint_show_eval:
+                text = result.explanation
+            else:
+                text = explain_hint(
+                    self.session.rules, self.session.position, result,
+                    show_eval=False,
+                )
+        elif result.is_forced_loss:
+            text = (
+                f"Позиция проигрышная, лучший ход — {result.notation}, "
+                f"оценка: {result.eval:.2f}."
+            )
+        else:
+            text = f"Рекомендуемый ход: {result.notation}."
+            if app.settings.hint_show_eval:
+                text += f" Оценка: {result.eval:+.2f}."
+        if result.alternatives:
+            alternatives = ", ".join(move.notation() for move in result.alternatives)
+            text += f"\n\nРавноценные ходы: {alternatives}."
+        return text
 
     def _request_move_choice(self, candidates: list[Move], app: "App") -> None:
         # Разные пути, приводящие к одной и той же позиции, не различаем.
@@ -450,7 +527,7 @@ class GameScene(Scene):
             except ValueError:
                 trainer_grade = None
         if self.hint_thinking:
-            app.ai_service.cancel()
+            app.hint_service.cancel()
         self._clear_hint()
         self.session.apply_move(canonical, by_ai=by_ai)
         if hasattr(app, "autosave_current_game"):
@@ -642,6 +719,7 @@ class GameScene(Scene):
         self.ai_thinking = False
         self._clear_hint()
         app.ai_service.cancel()
+        app.hint_service.cancel()
         self._clear_selection()
         self.cursor = None
         self._refresh_hints()
@@ -686,6 +764,7 @@ class GameScene(Scene):
             app.toast("Отменять пока нечего.", "info")
             return
         app.ai_service.cancel()
+        app.hint_service.cancel()
         self.ai_thinking = False
         self._clear_hint()
         self.anim = None
@@ -752,6 +831,7 @@ class GameScene(Scene):
             if self.session.is_over:
                 return
             a.ai_service.cancel()
+            a.hint_service.cancel()
             self.ai_thinking = False
             self.anim = None
             try:
@@ -840,7 +920,7 @@ class GameScene(Scene):
         self.reset_hits()
         self._palette = app.palette
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         # Пока открыто модальное окно, кадр партии «заморожен»: update() не
         # вызывается, поэтому используем время последнего обновления.
@@ -901,6 +981,7 @@ class GameScene(Scene):
         if self.promo_flash is not None:
             promo = (self.promo_flash[0], now - self.promo_flash[1])
         hint_path = None
+        hint_paths: list[tuple[Coord, ...]] | None = None
         if (
             self.hint_move is not None
             and self.anim is None
@@ -908,6 +989,12 @@ class GameScene(Scene):
             and self.selected is None
         ):
             hint_path = (self.hint_move.start, *self.hint_move.path)
+            hint_paths = [hint_path]
+            if self.hint_result is not None:
+                for alternative in self.hint_result.alternatives:
+                    extra = (alternative.start, *alternative.path)
+                    if extra not in hint_paths:
+                        hint_paths.append(extra)
         app.renderer.draw(
             surface, book, palette, geom, self.session.position,
             animation=self.anim, now=now,
@@ -920,6 +1007,8 @@ class GameScene(Scene):
             hover=hover_coord,
             promo_flash=promo,
             hint_path=hint_path,
+            hint_paths=hint_paths,
+            piece_style=app.settings.pieces_style,
         )
 
         # ----- боковая панель -----
@@ -948,7 +1037,12 @@ class GameScene(Scene):
         inner_w = sidebar_w
         col_w = (inner_w - btn_gap) // 2
         undo_enabled = self.session.can_undo()
-        hint_enabled = self._interactive and not self.hint_thinking
+        hint_enabled = (
+            self._interactive
+            and app.settings.hint_enabled
+            and not app.settings.hint_only_in_tutorial
+            and not self.session.network_game
+        )
         resign_enabled = not self.session.is_over
         load_enabled = bool(storage.list_saved_games(app.data_dir))
 
@@ -956,7 +1050,7 @@ class GameScene(Scene):
         undo_rect = pg.Rect(hint_rect.right + btn_gap, action_top, inner_w - col_w - btn_gap, undo_h)
         draw_button(
             surface, book, palette, hint_rect,
-            "Поиск…" if self.hint_thinking else "Подсказка", icon="book",
+            "Думаю…" if self.hint_thinking else "Подсказка", icon="book",
             style="soft", enabled=hint_enabled,
             hovered=hint_enabled and hint_rect.collidepoint(app.mouse_pos),
             font_size=13 if small else 14, icon_size=18,
@@ -1065,6 +1159,8 @@ class GameScene(Scene):
         elif self.ai_thinking:
             dots = "." * (1 + int((now - self.ai_started) * 2.2) % 3)
             status_title = "ИИ думает" + dots
+        elif self.hint_thinking:
+            status_title = "Думаю…"
         elif self.anim is not None:
             status_title = "Ход выполняется…"
         elif session.mode == "ai":
@@ -1090,7 +1186,7 @@ class GameScene(Scene):
         elif self.anim is not None:
             subtitle = "Дождитесь завершения анимации."
         elif self.hint_thinking:
-            subtitle = "ИИ ищет сильный ход и готовит объяснение…"
+            subtitle = "Подсказка считает: ищу лучший ход и готовлю объяснение…"
         elif self.hint_move is not None and self.selected is None:
             subtitle = f"Подсказка: {self.hint_move.notation()}. Можно сделать этот ход."
         elif self._capture_origins:

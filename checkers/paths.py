@@ -21,6 +21,8 @@ SAVES_DIRNAME = "saves"
 PROFILES_DIRNAME = "profiles"
 LOGS_DIRNAME = "logs"
 NETWORK_CHAT_FILENAME = "network_chat.json"
+THEMES_DIRNAME = "themes"
+APP_LOG_FILENAME = "app.log"
 
 
 def application_dir() -> Path:
@@ -124,6 +126,14 @@ def logs_path(data_dir: Path | str | None = None) -> Path:
     return logs_dir(data_dir) / "checkers.log"
 
 
+def app_log_path(data_dir: Path | str | None = None) -> Path:
+    return logs_dir(data_dir) / APP_LOG_FILENAME
+
+
+def themes_dir(data_dir: Path | str | None = None) -> Path:
+    return resolve_data_dir(data_dir) / THEMES_DIRNAME
+
+
 def autosave_path(data_dir: Path | str | None = None) -> Path:
     return saves_dir(data_dir) / AUTOSAVE_FILENAME
 
@@ -137,11 +147,13 @@ def editor_position_path(data_dir: Path | str | None = None) -> Path:
 
 
 def ensure_data_layout(data_dir: Path | str | None = None) -> Path:
-    """Создать структуру папок (saves/, profiles/, logs/). Вернуть data_dir."""
+    """Создать структуру папок (saves/, profiles/, logs/, themes/)."""
 
     root = resolve_data_dir(data_dir)
     root.mkdir(parents=True, exist_ok=True)
-    for directory in (saves_dir(root), profiles_dir(root), logs_dir(root)):
+    for directory in (
+        saves_dir(root), profiles_dir(root), logs_dir(root), themes_dir(root)
+    ):
         directory.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -158,6 +170,7 @@ __all__ = [
     "SETTINGS_FILENAME",
     "TUTORIAL_PROGRESS_FILENAME",
     "application_dir",
+    "app_log_path",
     "autosave_path",
     "default_data_dir",
     "editor_position_path",
@@ -171,5 +184,6 @@ __all__ = [
     "saves_dir",
     "settings_backup_path",
     "settings_path",
+    "themes_dir",
     "tutorial_progress_path",
 ]

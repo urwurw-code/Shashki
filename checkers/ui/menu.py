@@ -99,7 +99,7 @@ class MenuScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         bar_h = draw_top_bar(surface, app, self)
 
@@ -134,6 +134,7 @@ class MenuScene(Scene):
             surface, book, palette, geom, self.demo_position,
             selected=self.demo_selected, destinations=self.demo_destinations,
             last_move=self.demo_last_move, show_hints=True,
+            piece_style=app.settings.pieces_style,
         )
         # Небольшая плашка «Ход чёрных» на рамке.
         turn_text = "Ход белых" if self.demo_position.turn == "white" else "Ход чёрных"
@@ -373,7 +374,7 @@ class DifficultyScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         bar_h = draw_top_bar(surface, app, self, show_back=True)
         normal = height >= 740

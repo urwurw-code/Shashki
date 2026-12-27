@@ -71,7 +71,8 @@ def draw_top_bar(
         right = (
             ("rules", "" if compact else "Правила", "book"),
             ("settings", "" if compact else "Настройки", "gear"),
-            ("theme", "", "sun" if app.settings.theme == "dark" else "moon"),
+            ("theme", "", "sun" if app.theme_type == "dark" else "moon"),
+            ("exit", "" if compact else "Выход", "exit"),
         )
     cursor_right = width - margin
     btn_h = 38 if height >= 760 else 36
@@ -102,8 +103,9 @@ def handle_common_action(action: str, app: "App") -> bool:
         app.open_modal(SettingsModal())
         return True
     if action == "theme":
-        app.update_setting(
-            "theme", "light" if app.settings.theme == "dark" else "dark"
-        )
+        app.toggle_theme()
+        return True
+    if action == "exit":
+        app.request_exit()
         return True
     return False

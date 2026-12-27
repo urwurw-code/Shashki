@@ -14,6 +14,12 @@ from .paths import default_data_dir
 VALID_THEMES = ("dark", "light")
 VALID_SIDES = ("white", "black", "random")
 VALID_BOARD_THEMES = ("classic", "wood", "green")
+VALID_UI_LAYOUTS = ("classic", "sidebar", "cards", "minimal", "board", "glass")
+VALID_PIECE_STYLES = ("classic", "flat", "wood", "marble", "neon", "pixel")
+BUILTIN_THEME_KEYS = (
+    "light", "paper", "mint", "sky", "sand", "rose", "mono_light",
+    "dark", "midnight", "forest", "ocean", "slate", "amber_dark", "mono_dark",
+)
 DEFAULT_WINDOW_WIDTH = 1024
 DEFAULT_WINDOW_HEIGHT = 768
 
@@ -59,6 +65,14 @@ def _as_float(value: Any, default: float) -> float:
     return number
 
 
+def is_valid_theme_key(value: Any) -> bool:
+    """Принять встроенный ключ темы или ключ пользовательской темы."""
+
+    return isinstance(value, str) and (
+        value in BUILTIN_THEME_KEYS or value.startswith("user_theme_")
+    )
+
+
 @dataclass(slots=True)
 class NetworkSettings:
     """Секция ``network`` файла settings.json."""
@@ -97,6 +111,8 @@ class UISettings:
     window_width: int = DEFAULT_WINDOW_WIDTH
     window_height: int = DEFAULT_WINDOW_HEIGHT
     fullscreen: bool = False
+    window_x: int | None = None
+    window_y: int | None = None
 
     def normalized(self) -> "UISettings":
         width = _as_int(self.window_width, DEFAULT_WINDOW_WIDTH)
@@ -105,10 +121,25 @@ class UISettings:
             width = DEFAULT_WINDOW_WIDTH
         if not 620 <= height <= 4320:
             height = DEFAULT_WINDOW_HEIGHT
+        position: list[int | None] = []
+        for raw in (self.window_x, self.window_y):
+            if raw is None or isinstance(raw, bool):
+                position.append(None)
+                continue
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                position.append(None)
+                continue
+            # Отрицательные координаты допустимы для мониторов левее/выше
+            # основного, но защищаемся от явно бессмысленных значений.
+            position.append(value if -32768 <= value <= 32768 else None)
         return UISettings(
             window_width=width,
             window_height=height,
             fullscreen=_as_bool(self.fullscreen, False),
+            window_x=position[0],
+            window_y=position[1],
         )
 
 
@@ -138,6 +169,14 @@ class AppSettings:
     trainer: bool = True
     default_side: str = "white"
     auto_save_on_exit: bool = True
+    hint_enabled: bool = True
+    hint_time_budget: float = 2.0
+    hint_show_explanation: bool = True
+    hint_show_eval: bool = True
+    hint_only_in_tutorial: bool = False
+    hint_hotkey: str = "h"
+    ui_layout: str = "classic"
+    pieces_style: str = "classic"
     network: NetworkSettings = field(default_factory=NetworkSettings)
     ui: UISettings = field(default_factory=UISettings)
 
@@ -166,6 +205,48 @@ class AppSettings:
     def sound_enabled(self, value: bool) -> None:
         self.sound = value
 
+    # Удобные прокси к секции ui (требования п. 20 перечисляют поля окна
+    # на верхнем уровне; поддерживаем оба представления).
+    @property
+    def window_width(self) -> int:
+        return self.ui.window_width
+
+    @window_width.setter
+    def window_width(self, value: int) -> None:
+        self.ui.window_width = value
+
+    @property
+    def window_height(self) -> int:
+        return self.ui.window_height
+
+    @window_height.setter
+    def window_height(self, value: int) -> None:
+        self.ui.window_height = value
+
+    @property
+    def window_x(self) -> int | None:
+        return self.ui.window_x
+
+    @window_x.setter
+    def window_x(self, value: int | None) -> None:
+        self.ui.window_x = value
+
+    @property
+    def window_y(self) -> int | None:
+        return self.ui.window_y
+
+    @window_y.setter
+    def window_y(self, value: int | None) -> None:
+        self.ui.window_y = value
+
+    @property
+    def fullscreen(self) -> bool:
+        return self.ui.fullscreen
+
+    @fullscreen.setter
+    def fullscreen(self, value: bool) -> None:
+        self.ui.fullscreen = value
+
     # ------------------------------------------------------------------ валидация
     def normalized(self) -> "AppSettings":
         """Вернуть копию с допустимыми значениями полей."""
@@ -175,6 +256,21 @@ class AppSettings:
             level = 4
         volume = _as_float(self.sound_volume, 0.7)
         volume = max(0.0, min(1.0, volume))
+        hint_budget = _as_float(self.hint_time_budget, 2.0)
+        hint_budget = max(0.1, min(30.0, hint_budget))
+        hotkey = str(self.hint_hotkey or "").strip().lower()[:24] or "h"
+        layout = self.ui_layout
+        if layout == "board_themed":
+            layout = "board"
+        elif layout == "glass_blur":
+            layout = "glass"
+        if layout not in VALID_UI_LAYOUTS:
+            layout = "classic"
+        pieces = self.pieces_style
+        if pieces in ("retro", "pixel_retro"):
+            pieces = "pixel"
+        if pieces not in VALID_PIECE_STYLES:
+            pieces = "classic"
         ui = self.ui.normalized() if isinstance(self.ui, UISettings) else UISettings().normalized()
         network = (
             self.network.normalized()
@@ -188,7 +284,7 @@ class AppSettings:
             version=1,
             player_name=player_name,
             variant=self.variant if self.variant in VARIANTS else "russian",
-            theme=self.theme if self.theme in VALID_THEMES else "dark",
+            theme=self.theme if is_valid_theme_key(self.theme) else "dark",
             board_theme=self.board_theme if self.board_theme in VALID_BOARD_THEMES else "classic",
             ai_level=level,
             flip_board=bool(self.flip_board),
@@ -201,6 +297,14 @@ class AppSettings:
             trainer=bool(self.trainer),
             default_side=self.default_side if self.default_side in VALID_SIDES else "white",
             auto_save_on_exit=bool(self.auto_save_on_exit),
+            hint_enabled=bool(self.hint_enabled),
+            hint_time_budget=round(hint_budget, 3),
+            hint_show_explanation=bool(self.hint_show_explanation),
+            hint_show_eval=bool(self.hint_show_eval),
+            hint_only_in_tutorial=bool(self.hint_only_in_tutorial),
+            hint_hotkey=hotkey,
+            ui_layout=layout,
+            pieces_style=pieces,
             network=network,
             ui=ui,
         )
@@ -215,7 +319,7 @@ class AppSettings:
         raw_variant = data.get("default_ruleset", data.get("variant", defaults.variant))
         variant = raw_variant if isinstance(raw_variant, str) and raw_variant in VARIANTS else defaults.variant
         raw_theme = data.get("theme", defaults.theme)
-        theme = raw_theme if isinstance(raw_theme, str) and raw_theme in VALID_THEMES else defaults.theme
+        theme = raw_theme if is_valid_theme_key(raw_theme) else defaults.theme
         raw_board = data.get("board_theme", defaults.board_theme)
         board_theme = raw_board if isinstance(raw_board, str) and raw_board in VALID_BOARD_THEMES else defaults.board_theme
         raw_level = data.get("last_ai_level", data.get("ai_level", defaults.ai_level))
@@ -256,9 +360,20 @@ class AppSettings:
         raw_ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
         ui_defaults = defaults.ui
         ui = UISettings(
-            window_width=_as_int(raw_ui.get("window_width"), ui_defaults.window_width),
-            window_height=_as_int(raw_ui.get("window_height"), ui_defaults.window_height),
-            fullscreen=_as_bool(raw_ui.get("fullscreen"), ui_defaults.fullscreen),
+            window_width=_as_int(
+                raw_ui.get("window_width", data.get("window_width")),
+                ui_defaults.window_width,
+            ),
+            window_height=_as_int(
+                raw_ui.get("window_height", data.get("window_height")),
+                ui_defaults.window_height,
+            ),
+            fullscreen=_as_bool(
+                raw_ui.get("fullscreen", data.get("fullscreen")),
+                ui_defaults.fullscreen,
+            ),
+            window_x=raw_ui.get("window_x", data.get("window_x", ui_defaults.window_x)),
+            window_y=raw_ui.get("window_y", data.get("window_y", ui_defaults.window_y)),
         ).normalized()
 
         # Старые ключи (v1/v2): sound, animations, flip_board, timers, trainer.
@@ -280,6 +395,18 @@ class AppSettings:
             trainer=_as_bool(data.get("trainer"), defaults.trainer),
             default_side=side,
             auto_save_on_exit=_as_bool(data.get("auto_save_on_exit"), defaults.auto_save_on_exit),
+            hint_enabled=_as_bool(data.get("hint_enabled"), defaults.hint_enabled),
+            hint_time_budget=_as_float(data.get("hint_time_budget"), defaults.hint_time_budget),
+            hint_show_explanation=_as_bool(
+                data.get("hint_show_explanation"), defaults.hint_show_explanation
+            ),
+            hint_show_eval=_as_bool(data.get("hint_show_eval"), defaults.hint_show_eval),
+            hint_only_in_tutorial=_as_bool(
+                data.get("hint_only_in_tutorial"), defaults.hint_only_in_tutorial
+            ),
+            hint_hotkey=str(data.get("hint_hotkey", defaults.hint_hotkey) or "h"),
+            ui_layout=str(data.get("ui_layout", defaults.ui_layout) or "classic"),
+            pieces_style=str(data.get("pieces_style", defaults.pieces_style) or "classic"),
             network=network,
             ui=ui,
         )
@@ -301,6 +428,14 @@ class AppSettings:
             "show_hints": current.show_hints,
             "show_coordinates": current.show_coordinates,
             "auto_save_on_exit": current.auto_save_on_exit,
+            "hint_enabled": current.hint_enabled,
+            "hint_time_budget": current.hint_time_budget,
+            "hint_show_explanation": current.hint_show_explanation,
+            "hint_show_eval": current.hint_show_eval,
+            "hint_only_in_tutorial": current.hint_only_in_tutorial,
+            "hint_hotkey": current.hint_hotkey,
+            "ui_layout": current.ui_layout,
+            "pieces_style": current.pieces_style,
             "network": {
                 "player_name": current.network.player_name,
                 "auto_accept": current.network.auto_accept,
@@ -312,7 +447,16 @@ class AppSettings:
                 "window_width": current.ui.window_width,
                 "window_height": current.ui.window_height,
                 "fullscreen": current.ui.fullscreen,
+                "window_x": current.ui.window_x,
+                "window_y": current.ui.window_y,
             },
+            # Дублируем поля окна на верхнем уровне для совместимости с
+            # требованиями п. 20.1 (источник истины — секция ui).
+            "window_width": current.ui.window_width,
+            "window_height": current.ui.window_height,
+            "window_x": current.ui.window_x,
+            "window_y": current.ui.window_y,
+            "fullscreen": current.ui.fullscreen,
             # Дополнительные настройки интерфейса, используемые игрой.
             "animations": current.animations,
             "flip_board": current.flip_board,
@@ -341,11 +485,15 @@ Settings = AppSettings
 
 __all__ = [
     "AppSettings",
+    "BUILTIN_THEME_KEYS",
     "NetworkSettings",
     "Settings",
     "UISettings",
     "VALID_BOARD_THEMES",
+    "VALID_PIECE_STYLES",
     "VALID_SIDES",
     "VALID_THEMES",
+    "VALID_UI_LAYOUTS",
+    "is_valid_theme_key",
     "default_data_dir",
 ]

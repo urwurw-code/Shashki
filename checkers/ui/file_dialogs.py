@@ -511,3 +511,78 @@ class LoadGameModal(Modal):
         )
         self.register_hit("load.continue", continue_btn)
         self.register_hit("load.analysis", analysis_btn)
+
+
+class SaveErrorModal(Modal):
+    """Ошибка сохранения при выходе: повторить, сменить папку или выйти."""
+
+    def __init__(self, error: str) -> None:
+        super().__init__()
+        self.error = str(error)
+
+    def draw(self, surface: pg.Surface, app: "App") -> None:
+        palette, book = app.palette, app.fonts
+        card = _present_modal(self, surface, app, 720, 430)
+        x = card.x + 32
+        iw = card.width - 64
+        book.text(
+            surface, "ОШИБКА СОХРАНЕНИЯ", (x, card.y + 28),
+            family="body", size=10, color=palette.danger, bold=True,
+        )
+        book.text(
+            surface, "Не удалось сохранить данные", (x, card.y + 50),
+            family="display", size=27, color=palette.text, bold=True, max_width=iw,
+        )
+        book.paragraph(
+            surface,
+            "Настройки и незавершённая партия не записаны. "
+            "Проверьте права на папку данных или выберите другое место. "
+            "Игра не закроется, пока вы не решите, что делать.",
+            pg.Rect(x, card.y + 98, iw, 54), size=13,
+            color=palette.text_muted, line_gap=1.3,
+        )
+        error_rect = pg.Rect(x, card.y + 162, iw, 78)
+        rounded(
+            surface, error_rect, palette.danger_soft, radius=12,
+            border=1, border_color=palette.danger,
+        )
+        book.paragraph(
+            surface, self.error, error_rect.inflate(-24, -16),
+            size=12, color=palette.text, line_gap=1.25,
+        )
+        book.text(
+            surface, f"Текущая папка: {app.data_dir}", (x, card.y + 252),
+            family="body", size=11, color=palette.text_faint, max_width=iw,
+        )
+        btn_y = card.bottom - 30 - 46
+        gap = 8
+        w = (iw - gap * 2) // 3
+        specs = (
+            ("save_error.retry", "Повторить", "primary"),
+            ("save_error.fallback", "Другая папка", "secondary"),
+            ("save_error.force", "Выйти без сохранения", "danger"),
+        )
+        for index, (action, label, style) in enumerate(specs):
+            rect = pg.Rect(x + index * (w + gap), btn_y, w, 46)
+            draw_button(
+                surface, book, palette, rect, label, style=style,
+                hovered=rect.collidepoint(app.mouse_pos),
+                font_size=13 if index < 2 else 12,
+            )
+            self.register_hit(action, rect)
+
+    def on_action(self, action: str, app: "App") -> None:
+        if action == "save_error.retry":
+            app.retry_exit_save()
+        elif action == "save_error.fallback":
+            app.retry_exit_with_fallback()
+        elif action == "save_error.force":
+            app.force_exit_without_saving()
+        elif action == "close":
+            self.close(app)
+
+    def on_enter(self, app: "App") -> None:
+        app.retry_exit_save()
+
+    def on_escape(self, app: "App") -> None:
+        self.close(app)

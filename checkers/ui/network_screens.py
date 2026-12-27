@@ -285,6 +285,8 @@ class NetworkScene(Scene):
             return
         if event.key == pg.K_ESCAPE:
             app.show_menu()
+        elif app.is_hint_key(event):
+            app.toast("Подсказка отключена в сетевой игре", "info")
         elif event.key == pg.K_r:
             self.on_action("refresh", app)
         elif event.key in (pg.K_RETURN, pg.K_KP_ENTER):
@@ -775,7 +777,7 @@ class NetworkScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         compact = height < 720
         now = time.monotonic()
@@ -784,7 +786,7 @@ class NetworkScene(Scene):
             ("pause", "" if compact_top else "Пауза", "pause"),
             ("rules", "" if compact_top else "Правила", "book"),
             ("settings", "" if compact_top else "Настройки", "gear"),
-            ("theme", "", "sun" if app.settings.theme == "dark" else "moon"),
+            ("theme", "", "sun" if app.theme_type == "dark" else "moon"),
         )
         bar_h = draw_top_bar(
             surface, app, self, show_back=True, title="Сетевая игра",
@@ -1114,6 +1116,8 @@ class NetworkGameScene(Scene):
             self.chat_scroll = max(0, self.chat_scroll - 160)
         elif event.key == pg.K_PAGEDOWN and self.chat_open:
             self.chat_scroll = min(self._chat_max_scroll, self.chat_scroll + 160)
+        elif app.is_hint_key(event):
+            app.toast("Подсказка отключена в сетевой игре", "info")
 
     def on_action(self, action: str, app: "App") -> None:
         if handle_common_action(action, app):
@@ -2496,7 +2500,7 @@ class NetworkGameScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         compact = height < 720
         now = time.monotonic()
@@ -2545,6 +2549,7 @@ class NetworkGameScene(Scene):
             capture_origins=self._capture_origins if self._interactive else (),
             last_move=self.last_move,
             show_hints=app.settings.show_hints and self._interactive,
+            piece_style=app.settings.pieces_style,
         )
         # ----- боковая панель -----
         status_h = 122 if compact else 140

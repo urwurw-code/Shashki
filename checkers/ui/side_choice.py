@@ -220,7 +220,7 @@ class SideChoiceScene(Scene):
         self.reset_hits()
         self._field_rects.clear()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         compact = height < 720
         now = time.monotonic()

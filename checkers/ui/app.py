@@ -28,6 +28,7 @@ from .base import Modal, Scene
 from .board_view import BoardRenderer
 from .editor import EditorScene
 from .game_screen import GameScene
+from .hint_service import HintService
 from .menu import DifficultyScene, MenuScene
 from .network_screens import (
     IncomingConnectionModal,
@@ -37,6 +38,7 @@ from .network_screens import (
 )
 from .sound import SoundManager
 from .theme import Palette, get_palette, mix
+from .themes import ThemeManager
 from .tutorial import TutorialLessonScene, TutorialScene
 from .widgets import (
     FontBook,
@@ -89,6 +91,10 @@ class App:
         else:
             self.settings = storage.load_settings(self.settings_path)
         self.tutorial_progress = TutorialProgress.load(self.tutorial_progress_path)
+        self.theme_manager = ThemeManager(paths.themes_dir(self.data_dir))
+        if self.settings.theme not in self.theme_manager.all_themes:
+            self.settings.theme = "dark"
+        self.theme_manager.select(self.settings.theme)
 
         pg.mixer.pre_init(44100, -16, 2, 512)
         pg.init()
@@ -101,6 +107,16 @@ class App:
         )
         self.fullscreen = False
         self.screen = pg.display.set_mode(self._windowed_size, pg.RESIZABLE)
+        if size is None:
+            ui = self.settings.ui
+            if ui.fullscreen:
+                self.fullscreen = True
+                self.screen = pg.display.set_mode((0, 0), pg.FULLSCREEN)
+            elif ui.window_x is not None and ui.window_y is not None:
+                try:
+                    pg.display.set_window_position((int(ui.window_x), int(ui.window_y)))
+                except (AttributeError, TypeError, pg.error):
+                    pass
         pg.display.set_caption(caption)
         self._set_window_icon()
 
@@ -111,6 +127,7 @@ class App:
             asset_dir, enabled=self.settings.sound, volume=self.settings.sound_volume
         )
         self.ai_service = AIService()
+        self.hint_service = HintService()
         self.network_node: NetworkNode | None = network_node
         if self.network_node is None and enable_network:
             if network_options is not None:
@@ -144,6 +161,10 @@ class App:
         self._settings_save_due = 0.0
         self._last_autosave = time.monotonic()
         self._resume_prompt_checked = False
+        self._last_hint_request = -999.0
+        self._last_periodic_save = time.monotonic()
+        self._last_save_error: str | None = None
+        self._force_exit = False
 
         if self._is_first_run and start_scene == "menu":
             from .welcome import WelcomeScene
@@ -191,7 +212,27 @@ class App:
     def palette(self) -> Palette:
         """Палитра текущей темы."""
 
-        return get_palette(self.settings.theme)
+        manager = getattr(self, "theme_manager", None)
+        if manager is None:
+            return get_palette(self.settings.theme)
+        return manager.palette_for(self.settings.theme)
+
+    @property
+    def theme_type(self) -> str:
+        manager = getattr(self, "theme_manager", None)
+        if manager is None:
+            return "dark"
+        return manager.get(self.settings.theme).type
+
+    def toggle_theme(self) -> None:
+        """Быстро переключить светлую и тёмную половину тем (кнопка в шапке)."""
+
+        keys = self.theme_manager.light_keys if self.theme_type == "dark" else self.theme_manager.dark_keys
+        if not keys:
+            return
+        # Возвращаемся к классической теме, если она есть в нужной половине.
+        preferred = "light" if self.theme_type == "dark" else "dark"
+        self.update_setting("theme", preferred if preferred in keys else keys[0])
 
     # ------------------------------------------------------------------ уведомления
     def toast(self, text: str, kind: str = "info", duration: float = 3.2) -> None:
@@ -240,7 +281,9 @@ class App:
             "variant", "theme", "ai_level", "flip_board", "show_hints",
             "animations", "sound", "show_coordinates", "timers",
             "trainer", "player_name", "default_side", "sound_volume",
-            "auto_save_on_exit",
+            "auto_save_on_exit", "hint_enabled", "hint_time_budget",
+            "hint_show_explanation", "hint_show_eval", "hint_only_in_tutorial",
+            "hint_hotkey", "ui_layout", "pieces_style",
         }
         if key not in allowed:
             return
@@ -259,6 +302,14 @@ class App:
             self.sound.set_volume(self.settings.sound_volume)
         if key == "player_name":
             self._apply_player_name_to_network()
+        if key == "theme":
+            if value not in self.theme_manager.all_themes:
+                value = "dark"
+                self.settings.theme = value
+            self.theme_manager.select(value)
+            renderer = getattr(self, "renderer", None)
+            if renderer is not None:
+                renderer._pieces.clear()
         self._mark_settings_dirty()
 
     def _mark_settings_dirty(self) -> None:
@@ -272,6 +323,7 @@ class App:
 
         if not self._settings_dirty and self.settings_path.exists():
             return True
+        self._capture_window_geometry()
         try:
             storage.save_settings(self.settings, self.settings_path)
         except OSError as exc:
@@ -280,6 +332,145 @@ class App:
             return False
         self._settings_dirty = False
         return True
+
+    def _capture_window_geometry(self) -> None:
+        """Запомнить размер и позицию окна для следующего запуска."""
+
+        ui = self.settings.ui
+        try:
+            width, height = self.screen.get_size()
+            if width > 0 and height > 0:
+                ui.window_width, ui.window_height = int(width), int(height)
+        except (AttributeError, pg.error):
+            pass
+        ui.fullscreen = bool(getattr(self, "fullscreen", False))
+        if not ui.fullscreen:
+            try:
+                import pygame._sdl2.video as video  # type: ignore[import-not-found]
+
+                position = video.Window.from_display_module().position
+                if isinstance(position, (tuple, list)) and len(position) >= 2:
+                    ui.window_x, ui.window_y = int(position[0]), int(position[1])
+            except Exception:  # noqa: BLE001 - позиция недоступна — оставляем прежнюю
+                pass
+
+    # ------------------------------------------------------------------ подсказка и выход
+    def is_hint_key(self, event: pg.event.Event) -> bool:
+        """Совпадает ли KEYDOWN с переназначаемой клавишей подсказки."""
+
+        if event.type != pg.KEYDOWN:
+            return False
+        name = (self.settings.hint_hotkey or "h").strip().lower()
+        try:
+            code = pg.key.key_code(name)
+        except (ValueError, pg.error):
+            return event.key == pg.K_h
+        return bool(code == event.key or (name == "h" and event.key == pg.K_h))
+
+    def hint_cooldown_left(self) -> float:
+        return max(0.0, 3.0 - (time.monotonic() - self._last_hint_request))
+
+    def mark_hint_request(self) -> None:
+        self._last_hint_request = time.monotonic()
+
+    def save_all_state(self) -> bool:
+        """Сохранить настройки, геометрию, прогресс и автосохранение партии."""
+
+        if self._closed:
+            return True
+        self._capture_window_geometry()
+        try:
+            self.tutorial_progress.save(self.tutorial_progress_path)
+        except OSError as exc:
+            logger.warning("Не удалось сохранить прогресс обучения: %s", exc)
+        try:
+            self.autosave_current_game()
+        except Exception as exc:  # noqa: BLE001 - сохранение не должно ронять выход
+            logger.warning("Не удалось автосохранить партию при выходе: %s", exc)
+        try:
+            state = storage.AppState(
+                settings=self.settings.normalized(),
+                autosave_path=(
+                    self.autosave_path if self.autosave_path.exists() else None
+                ),
+            )
+            storage.save_all_state(state, self.data_dir)
+        except Exception as exc:  # noqa: BLE001
+            self._last_save_error = str(exc)
+            logger.error("Не удалось сохранить полное состояние: %s", exc)
+            return False
+        self._last_save_error = None
+        self._settings_dirty = False
+        self._last_periodic_save = time.monotonic()
+        logger.info("Полное состояние сохранено в %s", self.data_dir)
+        return True
+
+    def request_exit(self) -> None:
+        """Выход с попыткой полного сохранения; при ошибке — диалог."""
+
+        if self._closed:
+            return
+        if self.save_all_state():
+            self.running = False
+            return
+        self._show_save_error_modal()
+
+    def _show_save_error_modal(self) -> None:
+        from .file_dialogs import SaveErrorModal
+
+        if isinstance(self.modal, SaveErrorModal):
+            return
+        self.open_modal(SaveErrorModal(self._last_save_error or "Неизвестная ошибка записи"))
+
+    def retry_exit_save(self) -> None:
+        self.close_modal()
+        self.request_exit()
+
+    def retry_exit_with_fallback(self) -> None:
+        """Сохранить данные в системную папку и повторить выход."""
+
+        self.close_modal()
+        fallback = paths.fallback_data_dir()
+        try:
+            same = fallback.resolve() == self.data_dir.resolve()
+        except OSError:
+            same = False
+        if same:
+            fallback = self.data_dir.parent / "ShashkiData"
+        try:
+            self.relocate_data_dir(fallback)
+        except Exception as exc:  # noqa: BLE001
+            self._last_save_error = f"Не удалось перейти в другую папку: {exc}"
+            logger.warning(self._last_save_error)
+            self._show_save_error_modal()
+            return
+        self.request_exit()
+
+    def relocate_data_dir(self, new_root: Path | str) -> None:
+        """Сменить папку данных на ходу (используется при ошибке сохранения)."""
+
+        root = Path(new_root)
+        self.data_dir = root
+        self.settings_path = paths.settings_path(root)
+        self.saves_dir = paths.saves_dir(root)
+        self.autosave_path = paths.autosave_path(root)
+        self.last_finished_path = paths.last_finished_path(root)
+        self.save_path = self.autosave_path
+        self.position_path = paths.editor_position_path(root)
+        self.profiles_dir = paths.profiles_dir(root)
+        self.logs_dir = paths.logs_dir(root)
+        self.tutorial_progress_path = paths.tutorial_progress_path(root)
+        storage.ensure_storage(root)
+        self.theme_manager = ThemeManager(paths.themes_dir(root))
+        if self.settings.theme not in self.theme_manager.all_themes:
+            self.theme_manager.select(self.settings.theme)
+        self.initial_data_dir = root
+        logger.info("Папка данных изменена на %s", root)
+
+    def force_exit_without_saving(self) -> None:
+        self.close_modal()
+        self._force_exit = True
+        self.running = False
 
     def _apply_player_name_to_network(self) -> None:
         """Имя из настроек сразу становится именем в обнаружении (если сеть есть)."""
@@ -322,6 +513,10 @@ class App:
                 self.autosave_current_game(scene=old_scene)
             self.scene.exit(self)
         self.ai_service.cancel()
+        try:
+            self.hint_service.cancel()
+        except AttributeError:
+            pass
         self.modal = None
         self.scene = scene
         self.mouse_pos = pg.mouse.get_pos() if pg.display.get_init() else (-1, -1)
@@ -934,7 +1129,7 @@ class App:
         """Обработать одно событие Pygame (удобно для тестов)."""
 
         if event.type == pg.QUIT:
-            self.running = False
+            self.request_exit()
             return
         if event.type == pg.VIDEORESIZE:
             if self.fullscreen:
@@ -992,6 +1187,8 @@ class App:
         now = time.monotonic()
         if self._settings_dirty and now >= self._settings_save_due:
             self.flush_settings()
+        if now - self._last_periodic_save >= 60.0:
+            self.save_all_state()
         if (
             self.settings.auto_save_on_exit
             and isinstance(self.scene, GameScene)
@@ -1014,6 +1211,12 @@ class App:
             self.ai_service.poll()
             if self.scene is not None:
                 self.scene.update(dt, self)
+        # Результат подсказки доставляем и при открытом модальном окне:
+        # callback сам решит, показывать ли окно объяснения.
+        try:
+            self.hint_service.poll()
+        except AttributeError:
+            pass
 
     def render_frame(self, *, flip: bool = True) -> None:
         """Нарисовать текущий кадр (без обработки событий)."""
@@ -1046,13 +1249,17 @@ class App:
 
         if self._closed:
             return
+        if not self._force_exit:
+            try:
+                self.save_all_state()
+            except Exception:  # pragma: no cover
+                logger.debug("Ошибка сохранения состояния при выходе", exc_info=True)
         self._closed = True
         self.running = False
         try:
-            self.autosave_current_game()
+            self.hint_service.shutdown()
         except Exception:  # pragma: no cover
-            logger.debug("Ошибка автосохранения при выходе", exc_info=True)
-        self.flush_settings()
+            logger.debug("Ошибка остановки службы подсказки", exc_info=True)
         try:
             self.ai_service.shutdown()
         except Exception:  # pragma: no cover

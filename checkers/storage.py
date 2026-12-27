@@ -11,7 +11,7 @@ import json
 import logging
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
@@ -53,6 +53,12 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             temp.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def atomic_write_json(path: Path | str, payload: dict[str, Any]) -> None:
+    """Публичная обёртка атомарной записи JSON (временный файл + os.replace)."""
+
+    _atomic_write_json(Path(path), payload)
 
 
 def atomic_write_text(path: Path | str, text: str) -> None:
@@ -104,6 +110,32 @@ def _parse_iso(value: Any) -> datetime | None:
 
 
 # ---------------------------------------------------------------------- настройки
+def _app_log(data_dir: Path, message: str) -> None:
+    """Записать диагностическое событие настроек в logs/app.log."""
+
+    try:
+        target = paths.app_log_path(data_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with target.open("a", encoding="utf-8") as stream:
+            stream.write(f"{stamp} | {message}\n")
+    except OSError:
+        logger.debug("Не удалось записать logs/app.log", exc_info=True)
+
+
+def _copy_atomic(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        temp.write_bytes(source.read_bytes())
+        os.replace(temp, target)
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def settings_exist(path: Path | str | None = None) -> bool:
     target = Path(path) if path is not None else paths.settings_path()
     return target.exists()
@@ -112,15 +144,16 @@ def settings_exist(path: Path | str | None = None) -> bool:
 def load_settings(path: Path | str | None = None) -> AppSettings:
     """Прочитать settings.json.
 
-    Повреждённый JSON копируется в ``settings.json.bak``, после чего
-    возвращаются значения по умолчанию. Недостающие поля дополняются
-    значениями по умолчанию, неверные типы/диапазоны игнорируются.
+    При повреждённом JSON настройки восстанавливаются из ``settings.json.bak``;
+    если и его нет (или он тоже повреждён), возвращаются значения по умолчанию
+    с записью в лог. Недостающие поля дополняются значениями по умолчанию.
     """
 
     target = Path(path) if path is not None else paths.settings_path()
     try:
         raw = target.read_text(encoding="utf-8")
     except FileNotFoundError:
+        _app_log(target.parent, "settings.json не найден — используются значения по умолчанию")
         return AppSettings().normalized()
     except OSError as exc:
         logger.warning("Не удалось прочитать настройки %s: %s", target, exc)
@@ -131,28 +164,49 @@ def load_settings(path: Path | str | None = None) -> AppSettings:
             raise ValueError("корневой элемент не является объектом")
     except (ValueError, TypeError) as exc:
         backup = target.with_name(target.name + ".bak")
+        logger.warning("Файл настроек повреждён: %s; пробуем %s", exc, backup.name)
+        _app_log(target.parent, f"settings.json повреждён ({exc}) — попытка восстановления из settings.json.bak")
         try:
-            # Сохраняем именно повреждённое содержимое для возможного разбора.
-            backup.write_text(raw, encoding="utf-8")
+            backup_raw = backup.read_text(encoding="utf-8")
+            backup_data = json.loads(backup_raw)
+            if not isinstance(backup_data, dict):
+                raise ValueError("резервная копия не является объектом")
+        except (OSError, ValueError, TypeError) as backup_error:
             logger.warning(
-                "Файл настроек повреждён (%s); копия сохранена в %s, используются значения по умолчанию",
-                exc, backup,
+                "Резервная копия настроек недоступна (%s); используются значения по умолчанию",
+                backup_error,
             )
-        except OSError as backup_error:
-            logger.warning(
-                "Файл настроек повреждён (%s); не удалось создать копию %s: %s",
-                exc, backup, backup_error,
-            )
-        return AppSettings().normalized()
-    return AppSettings.from_dict(data).normalized()
+            _app_log(target.parent, "Резервная копия settings.json.bak недоступна — значения по умолчанию")
+            return AppSettings().normalized()
+        try:
+            atomic_write_text(target, backup_raw)
+        except OSError as restore_error:
+            logger.warning("Не удалось восстановить settings.json из .bak: %s", restore_error)
+            _app_log(target.parent, f"Не удалось восстановить settings.json из .bak: {restore_error}")
+        else:
+            logger.info("settings.json восстановлен из settings.json.bak")
+            _app_log(target.parent, "settings.json восстановлен из settings.json.bak")
+        parsed = AppSettings.from_dict(backup_data).normalized()
+        _app_log(target.parent, "Настройки загружены из резервной копии")
+        return parsed
+    settings = AppSettings.from_dict(data).normalized()
+    _app_log(target.parent, "Настройки загружены")
+    return settings
 
 
 def save_settings(settings: AppSettings, path: Path | str | None = None) -> None:
-    """Атомарно записать настройки (временный файл + os.replace)."""
+    """Атомарно записать настройки, сохранив предыдущую версию в .bak."""
 
     target = Path(path) if path is not None else paths.settings_path()
     normalized = settings.normalized()
+    backup = target.with_name(target.name + ".bak")
+    if target.exists():
+        try:
+            _copy_atomic(target, backup)
+        except OSError as exc:
+            logger.warning("Не удалось сохранить резервную копию настроек %s: %s", backup, exc)
     _atomic_write_json(target, normalized.to_dict())
+    _app_log(target.parent, "Настройки сохранены в settings.json")
 
 
 def ensure_storage(data_dir: Path | str | None = None) -> Path:
@@ -174,6 +228,62 @@ def ensure_storage(data_dir: Path | str | None = None) -> Path:
         except Exception:  # noqa: BLE001 - прогресс не должен мешать запуску
             logger.debug("Не удалось создать tutorial_progress.json", exc_info=True)
     return root
+
+
+@dataclass(slots=True)
+class AppState:
+    """Полное сохраняемое состояние приложения.
+
+    ``settings`` — все настройки (включая тему, оформление, стиль шашек, окно,
+    подсказку и сеть); ``autosave_path`` — ссылка на незавершённое
+    автосохранение партии, если оно есть.
+    """
+
+    settings: AppSettings = field(default_factory=AppSettings)
+    autosave_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.autosave_path is not None:
+            self.autosave_path = Path(self.autosave_path)
+
+
+def save_all_state(
+    app_state: AppState, data_dir: Path | str | None = None
+) -> AppState:
+    """Атомарно сохранить настройки и вернуть снимок AppState.
+
+    Автосохранение партии к этому моменту уже записано игровым циклом; здесь
+    фиксируется ссылка на него. Если ``data_dir`` не передан, используется
+    папка данных по умолчанию.
+    """
+
+    if not isinstance(app_state, AppState):
+        raise TypeError("save_all_state ожидает AppState")
+    root = (
+        Path(data_dir) if data_dir is not None else paths.resolve_data_dir(None)
+    )
+    paths.ensure_data_layout(root)
+    settings = app_state.settings.normalized()
+    save_settings(settings, paths.settings_path(root))
+    autosave = paths.autosave_path(root)
+    snapshot = AppState(
+        settings=settings,
+        autosave_path=autosave if autosave.exists() else None,
+    )
+    _app_log(root, "Полное состояние приложения сохранено")
+    return snapshot
+
+
+def load_all_state(data_dir: Path | str | None = None) -> AppState:
+    """Прочитать настройки и обнаружить автосохранение партии."""
+
+    root = paths.resolve_data_dir(data_dir)
+    settings = load_settings(paths.settings_path(root))
+    autosave = paths.autosave_path(root)
+    return AppState(
+        settings=settings,
+        autosave_path=autosave if autosave.exists() else None,
+    )
 
 
 # ---------------------------------------------------------------------- состояние партии в JSON
@@ -759,6 +869,7 @@ def load_editor_position(path: Path | str) -> EditorPosition:
 
 
 __all__ = [
+    "AppState",
     "EditorPosition",
     "MAX_SAVED_GAMES",
     "POSITION_FORMAT",
@@ -766,6 +877,7 @@ __all__ = [
     "SaveError",
     "SavedGameInfo",
     "archive_autosave",
+    "atomic_write_json",
     "atomic_write_text",
     "autosave_game",
     "clear_autosave",
@@ -773,12 +885,14 @@ __all__ = [
     "ensure_storage",
     "list_saved_games",
     "load_autosave",
+    "load_all_state",
     "load_editor_position",
     "load_game",
     "load_settings",
     "prune_saved_games",
     "save_editor_position",
     "save_game",
+    "save_all_state",
     "save_settings",
     "settings_exist",
 ]

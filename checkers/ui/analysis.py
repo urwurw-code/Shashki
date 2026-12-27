@@ -145,7 +145,7 @@ class AnalysisScene(Scene):
     def draw(self, surface: pg.Surface, app: "App") -> None:
         self.reset_hits()
         palette, book = app.palette, app.fonts
-        paint_background(surface, palette)
+        paint_background(surface, palette, app)
         width, height = surface.get_size()
         compact = height < 720
         view = self.view
@@ -166,6 +166,7 @@ class AnalysisScene(Scene):
             surface, book, palette, geom, view.position,
             selected=None, destinations=(), capture_origins=(),
             last_move=self._last_move(), show_hints=False,
+            piece_style=app.settings.pieces_style,
         )
         sidebar_x = width - margin_x - sidebar_w
         pad = 14 if compact else 18

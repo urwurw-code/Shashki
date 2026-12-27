@@ -106,6 +106,7 @@ def build(*, name: str = APP_NAME, console: bool = False, skip_icon: bool = Fals
         "--paths", str(ROOT),
         "--add-data", _data_arg(ROOT / "checkers" / "assets" / "sounds", "checkers/assets/sounds"),
         "--add-data", _data_arg(ROOT / "checkers" / "assets" / "images", "checkers/assets/images"),
+        "--add-data", _data_arg(ROOT / "checkers" / "assets" / "themes", "checkers/assets/themes"),
         "--exclude-module", "numpy",
         "--exclude-module", "PIL",
         "--exclude-module", "tkinter",
